@@ -1705,7 +1705,7 @@ export class ReceptionService implements OnModuleInit {
 
     const unifiedJudgment = semanticOnly || params.replyJudgmentVersion !== undefined;
     const judgedReply = unifiedJudgment && inAgentCloseWindow
-      ? { pass: false, signal: 'closing' as const }
+      ? { pass: false, signal: isPendingVerification(text) ? 'hedge' as const : 'closing' as const }
       : openerStage
         ? { pass: true, signal: 'opener' as const }
         : blockedAssessment || useGuidance ? ruleAssessment

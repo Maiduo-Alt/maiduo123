@@ -352,7 +352,7 @@ function assessCareAndMaterialNotice(input: ModelReceptionInput): ModelReception
   if (!hasWashInformation(input)) {
     const unsafeMachineWash = clauses.find((part) => /机洗/u.test(part) &&
       /直接|建议|可以|允许|就能|一定能/u.test(part) &&
-      !/(?:不要|不能|不可|避免|不建议).{0,8}机洗|洗标(?:明确)?允许.{0,8}才|未标注|没(?:有)?标注/u.test(part));
+      !/(?:不要|不能|不可|避免|不建议|不推荐|不支持|不适合).{0,8}机洗|洗标(?:明确)?允许.{0,8}才|未标注|没(?:有)?标注/u.test(part));
     if (unsafeMachineWash) {
       return { provider: 'local', decisionSource: 'care-notice', resolved: false,
         reason: '洗涤说明未确认，不应直接建议机洗', matchedPoints: [], buyerReply: '', evidence: [unsafeMachineWash] };
@@ -537,9 +537,9 @@ const TOPIC_RULES: Array<{
   },
   {
     source: 'fabric-behavior',
-    question: /缩水|掉色|褪色|起球|变形|起皱|褶皱|晾晒|暴晒|阴干|怎么清洗|怎么手洗|应该怎么洗|如何清洗/u,
+    question: /缩水|掉色|褪色|起球|变形|起皱|褶皱|晾晒|暴晒|阴干|水温|温度|洗衣袋|水洗|怎么洗|怎么清洗|怎么手洗|应该怎么洗|如何清洗|如何洗/u,
     exclude: /机洗|干洗|含棉|聚酯|色差|尺码|发货|哪里|在哪/u,
-    answer: /(?:不会|不易|不怎么|轻微|正常|避免|不要|建议|冷水|常温|手洗|轻柔|中性洗涤|平铺|阴干|通风处|反面|挂烫|熨烫|分开洗|固色|洗标|水洗标|缩水|掉色|褪色|起球|变形|起皱|褶皱|浮色)/u,
+    answer: /(?:不会|不易|不怎么|轻微|正常|避免|不要|建议|冷水|温水|常温|30度|低温|浸泡|手洗|水洗|轻柔|中性洗涤|洗衣袋|不支持机洗|不建议机洗|养护|平铺|阴干|通风处|反面|挂烫|熨烫|分开洗|固色|洗标|水洗标|缩水|掉色|褪色|起球|变形|起皱|褶皱|浮色)/u,
     reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
     reason: '答复正面说明了面料护理特性、清洗方式或晾晒建议',
   },

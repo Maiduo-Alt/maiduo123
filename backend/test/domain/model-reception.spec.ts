@@ -474,3 +474,21 @@ it('带礼貌等待前缀但后半句有实质答复时仍正常通过', async (
   );
   expect(verdict.resolved).toBe(true);
 });
+
+test.each([
+  ['可以机洗吗？', '这款是不支持机洗的哦，我给您一下养护建议，可能缩水建议手洗', 'wash-guidance'],
+  ['可以机洗吗？', '详情页没标注机洗，这款是不支持机洗的哦，建议轻柔手洗', 'wash-guidance'],
+  ['清洗这件衣服时，水温有什么要求呢？', '建议您可以使用温水浸泡在清洗下哦', 'fabric-behavior'],
+  ['这件衣服怎么洗？', '建议您可以使用温水浸泡在清洗下哦', 'fabric-behavior'],
+  ['可以水洗吗？', '建议您可以使用温水浸泡在清洗下哦', 'fabric-behavior'],
+  ['清洗这件衣服需要使用洗衣袋吗？', '这款是不支持机洗的哦，我给您一下养护建议', 'fabric-behavior'],
+])('L1报告偏差回归：不支持机洗与温水浸泡清洗建议均准确判通过：%s -> %s', async (question, reply, decisionSource) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, history: [], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved: true, decisionSource });
+  expect(mock).not.toHaveBeenCalled();
+});
