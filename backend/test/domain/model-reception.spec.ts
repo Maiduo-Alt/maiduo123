@@ -424,3 +424,53 @@ it.each([
 
 
 
+
+test.each([
+  ['含棉量多少？', '稍等'],
+  ['含棉量多少？', '请稍等一下哦'],
+  ['什么时候发货？', '好的收到'],
+  ['尺码偏大吗？', '嗯嗯明白了'],
+  ['会起球吗？', '等一下哈'],
+  ['可以开发票吗？', '稍候，马上'],
+])('纯等待或敷衍应答直接本地秒判未解决：%s -> %s', async (question, reply) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, history: [], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict.resolved).toBe(false);
+  expect(mock).not.toHaveBeenCalled();
+});
+
+test.each([
+  '稍等，我帮您查一下',
+  '正在为您核实中，请耐心等待',
+  '这边马上帮您处理',
+  '我先问下仓库，稍后回复您',
+  '好的亲，这边帮您看看',
+])('即便本地小模型误判通过，纯等待/纯承诺后置拦截仍判未解决：%s', async (reply) => {
+  const mock = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      message: { content: JSON.stringify({ resolved: true, reason: '模型误判通过', evidence: [reply] }) },
+      done_reason: 'stop',
+    }),
+  });
+  const verdict = await evaluateWithModels(
+    { question: '走线整齐吗？', reply, history: [], goals: [], judgmentVersion: 2 },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict.resolved).toBe(false);
+});
+
+it('带礼貌等待前缀但后半句有实质答复时仍正常通过', async () => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question: '含棉量多少？', reply: '亲稍等，这款是聚酯纤维的哦', history: [], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict.resolved).toBe(true);
+});

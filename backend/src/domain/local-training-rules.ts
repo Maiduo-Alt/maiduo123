@@ -1,7 +1,7 @@
 import { assessAutomaticReply, replyIntent } from './automatic-reply';
 import { stripBuyerQuestionWrapper } from './adaptive-push';
 import { assessLocalWashGuidance, hasWashInformation } from './local-wash-guidance';
-import { isPendingVerification, isPerfunctory } from './reply-judge';
+import { isOnlyPromiseOrWaitReply, isPendingVerification, isPerfunctory } from './reply-judge';
 import type { ModelReceptionInput, ModelReceptionResult } from './model-reception';
 
 function normalizeQuestion(raw: string): string {
@@ -490,6 +490,27 @@ function assessGreetingOnly(input: ModelReceptionInput): ModelReceptionResult | 
     reason: '只有招呼或开场话术，没有回答买家的问题', matchedPoints: [], buyerReply: '', evidence: [] };
 }
 
+const EMPTY_ACK_OR_WAIT = /^(?:亲爱的|亲亲|亲|您好|你好|在的|在呢|好的|好哒|好滴|好呢|好哦|收到|明白了|明白|了解了|了解|知道了|嗯嗯|嗯|哦哦|哦|哈哈|请您|请|您|稍等一会儿|稍等一下|稍等一会|稍等片刻|稍等|稍候一下|稍候|等一会儿|等一下|等一会|等我一下|等会|耐心等待|马上好|马上回来|马上|稍后|待会|一会儿|一会|一下|片刻|[哦哈呢呀啊啦嘛哒滴的了\s,，。！!？?～~、.…；;])+$/u;
+
+function assessWaitOrPerfunctory(input: ModelReceptionInput): ModelReceptionResult | undefined {
+  if (input.judgmentVersion !== 2) return undefined;
+  const question = normalizeQuestion(input.question);
+  const text = String(input.reply || '').trim();
+  if (isPerfunctory({ question, keyPoints: [], reply: text, buyerText: input.question }) ||
+      (!!text && /[\u4e00-\u9fa5]/u.test(text) && EMPTY_ACK_OR_WAIT.test(text))) {
+    return {
+      provider: 'local',
+      decisionSource: 'perfunctory-wait',
+      resolved: false,
+      reason: '回复仅为等待或敷衍话术，未正面解答买家问题',
+      matchedPoints: [],
+      buyerReply: '',
+      evidence: [],
+    };
+  }
+  return undefined;
+}
+
 const TOPIC_RULES: Array<{
   source: NonNullable<ModelReceptionResult['decisionSource']>;
   question: RegExp;
@@ -546,12 +567,20 @@ function assessSimpleTopic(input: ModelReceptionInput): ModelReceptionResult | u
   for (const rule of TOPIC_RULES) {
     if (!rule.question.test(question) || rule.exclude?.test(question)) continue;
     if (isPerfunctory({ question, keyPoints: [], reply: input.reply, buyerText: input.question }) ||
+        isOnlyPromiseOrWaitReply(input.reply) ||
         isPendingVerification(input.reply)) {
       return { provider: 'local', decisionSource: rule.source, resolved: false,
         reason: '回复未正面解答买家问题', matchedPoints: [], buyerReply: '', evidence: [] };
     }
+    const isWhereOrHow = /哪里|在哪|怎么(?:退|看|查|操作|付款|申请)|如何(?:查看|退|申请)/u.test(question);
     const clauses = input.reply.split(/[，,。；;！!\n]/u).map((part) => part.trim()).filter((part) => !!part && !/[？?]/u.test(part));
-    const evidence = clauses.filter((part) => rule.answer.test(part) && (!rule.reject || !rule.reject.test(part)));
+    const evidence = clauses.filter((part) => {
+      if (!rule.answer.test(part) || (rule.reject && rule.reject.test(part))) return false;
+      if (isWhereOrHow && /^(?:亲|您好|你好|好的|[，,\s])*(?:可以|支持|有的|行|没问题)(?:的|哦|哈|呀|呢|啦)?$/u.test(part)) {
+        return false;
+      }
+      return true;
+    });
     if (!evidence.length) return undefined;
     return { provider: 'local', decisionSource: rule.source, resolved: true,
       reason: rule.reason, evidence: evidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
@@ -561,8 +590,9 @@ function assessSimpleTopic(input: ModelReceptionInput): ModelReceptionResult | u
 
 export function assessLocalTrainingRules(input: ModelReceptionInput): ModelReceptionResult | undefined {
   if (input.judgmentVersion !== 2) return undefined;
-  if (input.goals.length) return assessGreetingOnly(input);
-  return assessLocalWashGuidance(input)
+  if (input.goals.length) return assessGreetingOnly(input) ?? assessWaitOrPerfunctory(input);
+  return assessGreetingOnly(input)
+    ?? assessLocalWashGuidance(input)
     ?? assessColorDifference(input)
     ?? assessMediaLocation(input)
     ?? assessMediaAvailable(input)
@@ -578,5 +608,5 @@ export function assessLocalTrainingRules(input: ModelReceptionInput): ModelRecep
     ?? assessExchangePolicy(input)
     ?? assessFitAndSizing(input)
     ?? assessSimpleTopic(input)
-    ?? assessGreetingOnly(input);
+    ?? assessWaitOrPerfunctory(input);
 }
