@@ -14,7 +14,7 @@ function assessColorDifference(input: ModelReceptionInput): ModelReceptionResult
   const question = normalizeQuestion(input.question);
   // Only standalone comparisons of the product color, not compound or conditional questions.
   if (input.judgmentVersion !== 2 || input.goals.length || /[？?；;\n]|以及|顺便|还有|或者|而且|尺寸|尺码|材质|发货|多久|怎么办|怎么处理|退换|退货|买家秀|视频/u.test(question) ||
-      !/(?:色差|颜色差异|颜色差别).{0,10}(?:吗|嘛|么|呢|大不大|大吗|多大|明显不明显)$|颜色.{0,9}(?:差得|差别|一样|一致).{0,8}(?:吗|嘛|么|呢|多不多)$/u.test(question)) {
+      !/(?:(?:会不会|有没有|会|有)色差(?:吗|嘛|么|呢|不)?|(?:色差|颜色差异|颜色差别).{0,10}(?:吗|嘛|么|呢|大不大|大吗|多大|明显不明显|明显|严重)|颜色.{0,9}(?:差得|差别|一样|一致).{0,8}(?:吗|嘛|么|呢|多不多))$/u.test(question)) {
     return undefined;
   }
   const result = assessAutomaticReply({ question: '色差大吗', buyerText: input.question, keyPoints: [], reply: input.reply }, 2);
@@ -401,7 +401,7 @@ function assessFitAndSizing(input: ModelReceptionInput): ModelReceptionResult | 
   const question = normalizeQuestion(input.question);
   const isPearFit = /梨形|微胖|胯宽/u.test(question) && /显瘦|遮肉|合适|适合|友好|能穿/u.test(question);
   const isSizeDeviation = /偏大|偏小|尺码.{0,4}(?:正|标准)|码数.{0,4}(?:正|标准)/u.test(question);
-  const isSizingGuide = /怎么选尺码|如何选尺码|选(?:什么|多大|哪个)码|穿(?:什么|多大|哪个)码|推荐.{0,6}码|选码.{0,8}(?:参考|围度|注意)/u.test(question);
+  const isSizingGuide = /怎么(?:选|挑)(?:尺码|码数?|合适)|如何(?:选|挑)(?:尺码|码数?)|(?:尺码|码数).{0,4}(?:怎么|如何)(?:选|挑)|(?:选|穿|买|拍|挑)(?:什么|多大|哪个|哪)(?:尺码|码数?|合适)?|推荐.{0,6}(?:尺码|码数?)|选码.{0,8}(?:参考|围度|注意)|(?:穿|拍|买|选)\s*[SMLX]{1,4}\s*码.{0,6}(?:合适|可以|行|怎么样)|不知道.{0,4}(?:选|穿|买).{0,4}(?:尺码|码数?)|尺码合适/iu.test(question);
   if ((!isPearFit && !isSizeDeviation && !isSizingGuide) ||
       /[\n；;？?]|以及|顺便|还有|换货|换码|退货|发货|物流|色差|面料|材质|洗|干洗/u.test(question)) return undefined;
 

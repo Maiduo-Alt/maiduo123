@@ -492,3 +492,25 @@ test.each([
   expect(verdict).toMatchObject({ resolved: true, decisionSource });
   expect(mock).not.toHaveBeenCalled();
 });
+
+test.each([
+  ['会不会有色差？', '亲，图片光线和屏幕可能产生细微色差，如果收到不合适可以联系客服。', 'color-difference'],
+  ['有没有色差？', '亲，图片光线和屏幕可能产生细微色差，如果收到不合适可以联系客服。', 'color-difference'],
+  ['尺码怎么选？', '根据您提供的信息，这边建议您穿M码会比较合适的', 'fit-sizing'],
+  ['怎么选码？', '根据您提供的信息，这边建议您穿M码会比较合适的', 'fit-sizing'],
+  ['穿多大合适？', '根据您提供的信息，这边建议您穿M码会比较合适的', 'fit-sizing'],
+  ['买什么码合适？', '根据您提供的信息，这边建议您穿M码会比较合适的', 'fit-sizing'],
+  ['拍什么码？', '根据您提供的信息，这边建议您穿M码会比较合适的', 'fit-sizing'],
+  ['我身高165，体重110斤，穿M码合适吗？', '根据您提供的信息，这边建议您穿M码会比较合适的', 'fit-sizing'],
+  ['我平时穿M码，这款拍M码可以吗？', '根据您提供的信息，这边建议您穿M码会比较合适的', 'fit-sizing'],
+  ['不知道选哪个尺码', '根据您提供的信息，这边建议您穿M码会比较合适的', 'fit-sizing'],
+])('L1第2轮报告回归：不同问法下的尺码推荐与色差解答均稳定命中规则通过：%s', async (question, reply, decisionSource) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, history: [{ role: 'buyer', content: question }], goals: [], judgmentVersion: 2 },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved: true, decisionSource });
+  expect(mock).not.toHaveBeenCalled();
+});
