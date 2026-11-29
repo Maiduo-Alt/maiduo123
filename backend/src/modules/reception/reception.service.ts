@@ -28,7 +28,7 @@ import { allocateStyles, normalizeRatios } from '../../domain/style-ratio';
 import { shouldAbortAsDisconnected } from '../../domain/disconnect';
 import { computeResponseRounds, weightedAvgResponseSec } from '../../domain/response-rounds';
 import { judgeValidReplies } from '../../domain/reply-validity';
-import { isPendingVerification, isPerfunctory, supportsMachineWash } from '../../domain/reply-judge';
+import { isHedge, isOnlyPromiseOrWaitReply, isPendingVerification, isPerfunctory, supportsMachineWash } from '../../domain/reply-judge';
 import { cloneParams } from '../../domain/params';
 import { buildSimulatedOrder, orderStageForQuestion, OrderStage, SimulatedOrder, OrderProductRef, inferQuantityFromTexts } from '../../domain/order';
 import {
@@ -1264,7 +1264,8 @@ export class ReceptionService implements OnModuleInit {
           }
         }
         if (process.env.NODE_ENV !== 'test' && !modelReply.resolved &&
-            modelReply.decisionSource === 'greeting-only' && (session.follow_ups || 0) < 1) {
+            (modelReply.decisionSource === 'greeting-only' || modelReply.decisionSource === 'perfunctory-wait') &&
+            (session.follow_ups || 0) < 1) {
           await this.pushFollowUp(sessionId, session, question, session.follow_ups || 0);
           return;
         }
@@ -1709,7 +1710,14 @@ export class ReceptionService implements OnModuleInit {
         ? { pass: true, signal: 'opener' as const }
         : blockedAssessment || useGuidance ? ruleAssessment
         : modelResult
-        ? { pass: modelResolved, signal: modelResolved ? 'key-point' as const : 'hedge' as const }
+        ? {
+            pass: modelResolved,
+            signal: modelResolved
+              ? 'key-point' as const
+              : (modelResult.decisionSource === 'perfunctory-wait' || modelResult.decisionSource === 'greeting-only')
+                ? 'perfunctory' as const
+                : 'hedge' as const,
+          }
         : ruleAssessment;
 
     // C6：无效 / 敷衍回复判定（默认关闭）。走领域纯函数，规则来自 param_snapshot。
@@ -2049,10 +2057,14 @@ export class ReceptionService implements OnModuleInit {
           reply: text,
           buyerText: modelInput.question,
         }, 2);
-        const rejected = isPerfunctory({ question: currentQuestion?.question || '', keyPoints: [], reply: text, buyerText: modelInput.question })
-          || isGreetingOnlyReply(text)
-          || isPendingVerification(text)
-          || fallbackAssessment.status === 'unsupported';
+        const perfunctoryHit = isPerfunctory({ question: currentQuestion?.question || '', keyPoints: [], reply: text, buyerText: modelInput.question })
+          || isGreetingOnlyReply(text);
+        const waitOrPromiseHit = isOnlyPromiseOrWaitReply(text) || isPendingVerification(text);
+        const strippedLength = text.replace(/[\s~～!！?？。，,、.…—\-_=+*#@$%^&()（）\[\]【】"'’“”：:;；]/g, '').length;
+        const rejected = perfunctoryHit
+          || waitOrPromiseHit
+          || fallbackAssessment.status === 'unsupported'
+          || (!fallbackAssessment.pass && (isHedge(text) || strippedLength < 6));
         const passed = !rejected;
         const ruleResult = {
           questionSeq: session.current_seq,
@@ -2060,17 +2072,24 @@ export class ReceptionService implements OnModuleInit {
           judgmentVersion: 2,
           replyAssessment: {
             source: 'rule-fallback',
-            status: passed ? 'resolved' : isPendingVerification(text) ? 'pending' : 'unanswered',
+            status: passed ? 'resolved' : waitOrPromiseHit ? 'pending' : 'unanswered',
             reason: passed
               ? (fallbackAssessment.pass ? fallbackAssessment.reason : '本地模型繁忙，按实质回复兜底通过')
-              : (fallbackAssessment.reason || '回复未正面解答买家问题'),
+              : perfunctoryHit
+                ? '回复仅为敷衍或招呼话术，未正面解答买家问题'
+                : waitOrPromiseHit
+                  ? '仅让买家等待或承诺稍后核实，未给出实际答复'
+                  : (fallbackAssessment.reason || '回复未正面解答买家问题'),
             evidence: passed ? [text] : [],
             missing: [],
           },
           hitPoints: [],
           semanticEvaluation: { goalMatches: [], riskItems: [] },
-          judge: { pass: passed, signal: passed ? 'key-point' as const : 'hedge' as const },
-          ...(isPendingVerification(text) ? { pendingVerification: true } : {}),
+          judge: {
+            pass: passed,
+            signal: passed ? 'key-point' as const : perfunctoryHit ? 'perfunctory' as const : 'hedge' as const,
+          },
+          ...(waitOrPromiseHit && !perfunctoryHit ? { pendingVerification: true } : {}),
         };
         await this.db.query(
           `UPDATE messages SET response_sec = $2, is_timeout = $3, rule_result = $4::jsonb
