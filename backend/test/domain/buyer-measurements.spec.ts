@@ -1,12 +1,12 @@
-import { buyerMeasurements, hasBuyerProvidedMeasurements, isAskingForBuyerMeasurements } from '../../src/domain/buyer-measurements';
+import { buildBuyerMeasurementReply, buyerMeasurements, hasBuyerProvidedMeasurements, isAskingForBuyerMeasurements } from '../../src/domain/buyer-measurements';
 
 describe('模拟买家身材信息', () => {
   it('优先沿用本会话买家已提供的数据', () => {
-    expect(buyerMeasurements(101, ['我158/92穿什么码'])).toEqual({ heightCm: 158, weightJin: 92 });
-    expect(buyerMeasurements(101, ['我身高165厘米，体重55公斤'])).toEqual({ heightCm: 165, weightJin: 110 });
+    expect(buyerMeasurements(101, ['我158/92穿什么码'])).toMatchObject({ heightCm: 158, weightJin: 92 });
+    expect(buyerMeasurements(101, ['我身高165厘米，体重55公斤'])).toMatchObject({ heightCm: 165, weightJin: 110 });
     expect(buyerMeasurements(101, ['我165/55kg']).heightCm).toBe(165);
     expect(buyerMeasurements(101, ['我165/55kg']).weightJin).toBe(110);
-    expect(buyerMeasurements(101, ['身高1米65，体重110斤'])).toEqual({ heightCm: 165, weightJin: 110 });
+    expect(buyerMeasurements(101, ['身高1米65，体重110斤'])).toMatchObject({ heightCm: 165, weightJin: 110 });
   });
   it('生成数据在同一会话和恢复后稳定，不依赖其他会话', () => {
     const first = buyerMeasurements(201, []);
@@ -31,5 +31,29 @@ describe('模拟买家身材信息', () => {
     expect(hasBuyerProvidedMeasurements(['我身高162厘米，体重100斤'])).toBe(true);
     expect(hasBuyerProvidedMeasurements(['平时穿M你们家偏大吗'])).toBe(false);
   });
+  it('梨形身材或客服索要三围时，真实生成并推送含三围的身材数据', () => {
+    const standard = buyerMeasurements(201, ['穿什么码合适']);
+    const pear = buyerMeasurements(201, ['梨形身材选哪个码']);
+    expect(pear.bodyType).toBe('pear');
+    expect(pear.hipCm).toBeGreaterThan(standard.hipCm);
+    expect(pear.waistCm).toBeLessThan(standard.waistCm);
+
+    // 1) 梨形身材：即便客服只问身高体重，买家也主动发出身高体重+三围
+    const pearReply = buildBuyerMeasurementReply(201, ['亲，梨形身材选哪个码'], '您的身高体重辛苦给我发一下');
+    expect(pearReply).toMatch(/身高\d+厘米，体重\d+斤，胸围\d+厘米，腰围\d+厘米，臀围\d+厘米/u);
+
+    // 2) 常规身材 + 客服追问三围：买家直接补充三围
+    const followupThree = buildBuyerMeasurementReply(
+      201,
+      ['亲，我158/92穿什么码'],
+      '亲亲，方便提供一下腰围和臀围吗，这样推荐更准确',
+    );
+    expect(followupThree).toMatch(/^我胸围\d+厘米，腰围\d+厘米，臀围\d+厘米/u);
+
+    // 3) 常规身材 + 客服仅问身高体重：发出身高体重
+    const standardReply = buildBuyerMeasurementReply(201, ['平时穿M你们家偏大吗'], '您的身高体重辛苦给我发一下');
+    expect(standardReply).toMatch(/^我身高\d+厘米，体重\d+斤，麻烦帮我参考一下尺码。$/u);
+  });
 });
+
 

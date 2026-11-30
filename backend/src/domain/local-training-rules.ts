@@ -542,7 +542,7 @@ function assessFitAndSizing(input: ModelReceptionInput): ModelReceptionResult | 
   const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const isPearFit = /梨形|微胖|胯宽/u.test(question) && /显瘦|遮肉|合适|适合|友好|能穿/u.test(question);
   const isSizeDeviation = /偏大|偏小|尺码.{0,4}(?:正|标准)|码数.{0,4}(?:正|标准)/u.test(question);
-  const isSizingGuide = /怎么(?:选|挑)(?:尺码|码数?|合适)|如何(?:选|挑)(?:尺码|码数?)|(?:尺码|码数).{0,4}(?:怎么|如何)(?:选|挑)|(?:选|穿|买|拍|挑)(?:什么|多大|哪个|哪)(?:尺码|码数?|合适)?|(?:推荐|参考).{0,6}(?:尺码|码数?)|(?:身高|体重).{0,16}(?:尺码|码数?|穿什么|多大)|选码.{0,8}(?:参考|围度|注意)|(?:穿|拍|买|选)\s*[SMLX]{1,4}\s*码.{0,6}(?:合适|可以|行|怎么样)|不知道.{0,4}(?:选|穿|买).{0,4}(?:尺码|码数?)|尺码合适/iu.test(question);
+  const isSizingGuide = /怎么(?:选|挑)(?:尺码|码数?|合适)|如何(?:选|挑)(?:尺码|码数?)|(?:尺码|码数).{0,4}(?:怎么|如何)(?:选|挑)|(?:选|穿|买|拍|挑)(?:什么|多大|哪个|哪)(?:尺码|码数?|合适)?|(?:推荐|参考).{0,6}(?:尺码|码数?)|(?:身高|体重|胸围|腰围|臀围|三围).{0,24}(?:尺码|码数?|穿什么|选什么|多大)|选码.{0,8}(?:参考|围度|注意)|(?:穿|拍|买|选)\s*[SMLX]{1,4}\s*码.{0,6}(?:合适|可以|行|怎么样)|不知道.{0,4}(?:选|穿|买).{0,4}(?:尺码|码数?)|尺码合适/iu.test(question);
   if ((!isPearFit && !isSizeDeviation && !isSizingGuide) ||
       /[\n；;？?]|以及|顺便|还有|换货|换码|退货|发货|物流|色差|面料|材质|洗|干洗/u.test(question)) return undefined;
 
