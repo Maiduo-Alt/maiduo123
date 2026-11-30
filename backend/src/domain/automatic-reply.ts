@@ -1,3 +1,4 @@
+import { hasBuyerProvidedMeasurements, isAskingForBuyerMeasurements } from './buyer-measurements';
 import { JudgeContext, JudgeResult, isHedge, isPendingVerification, isPerfunctory, judgeReply } from './reply-judge';
 import { evaluateRelaxation } from './reply-relaxation';
 import { conversationTopic } from './semantic-goals';
@@ -184,12 +185,19 @@ function assessAutomaticReplyStrict(ctx: JudgeContext & { buyerContext?: string[
       if (!known) return { pass: false, signal: 'off-topic', intent, status: 'unsupported', reason: '该买家的对话没有提供回复使用的身高体重', evidence: [], missing: ['请核实当前买家的身高体重'] };
     }
     if (isPerfunctory(ctx)) return { ...result, intent, status: 'unanswered', reason: '回复过短、重复或没有实际答复', evidence: [], missing: [ctx.question] };
-    // 索要尺码所需的身材信息是有效推进，不能视作具体尺码已经确定。
-    if (!/注意|注意事项/u.test(ctx.question) && /(?:穿(?:什么|多大|哪个)码|选(?:什么|多大|哪个)码|(?:这个|我的|我这).{0,8}身材.{0,8}选尺码|(?:推荐|建议).{0,6}尺码)/u.test(ctx.question) &&
-        /(?:提供|告诉|告知|测量|量一下).{0,24}(?:身高|体重|腰围|臀围|腰臀围)/u.test(ctx.reply) &&
-        !/(?:推荐|建议|参考|穿|选)\s*(?:[SMLX]{1,4}|\d{2,3})\s*码/iu.test(ctx.reply)) {
+    // 索要尺码所需的身材信息是有效推进，不能视作具体尺码已经确定；
+    // 需由模拟买家推送身高体重后，客服再给出精准尺码推荐。
+    const isSizingNeedMeasurementQuestion = !/注意|注意事项|尺码表.{0,4}(?:怎么看|在哪|哪里)/u.test(ctx.question) &&
+      /(?:穿(?:什么|多大|哪个)码|选(?:什么|多大|哪个)码|怎么(?:选|挑)(?:尺码|码数?)|(?:尺码|码数)怎么(?:选|挑)|(?:买|拍)(?:什么|多大|哪个)码|(?:这个|我的|我这).{0,8}身材.{0,8}选尺码|(?:推荐|建议).{0,6}尺码|偏大|偏小|梨形.{0,6}(?:选|穿|码)|不知道.{0,4}(?:选|穿|买).{0,4}(?:尺码|码数?))/u.test(ctx.question);
+    if (isSizingNeedMeasurementQuestion && isAskingForBuyerMeasurements(ctx.reply)) {
+      const buyerAlreadyGaveHW = hasBuyerProvidedMeasurements([ctx.question, ...(ctx.buyerContext || [])]);
+      const asksOnlyHW = /身高|体重/u.test(ctx.reply) && !/腰围|臀围|胸围|三围|腰臀围/u.test(ctx.reply);
+      if (buyerAlreadyGaveHW && asksOnlyHW) {
+        return { pass: false, signal: 'off-topic', intent: 'size-recommendation', status: 'unanswered',
+          reason: '买家已提供身高体重，请直接给出具体尺码建议', evidence: [], missing: ['请结合买家已提供的身高体重推荐具体尺码'] };
+      }
       return { pass: false, signal: 'off-topic', intent: 'size-recommendation', status: 'partial',
-        reason: '已请求选码所需数据，尚未给出具体尺码', evidence: [ctx.reply], missing: [] };
+        reason: '已请求买家提供身材数据以便精准推荐，等待买家补充', evidence: [ctx.reply], missing: [] };
     }
     const subQuestions = ctx.question.split(/[，；;。？?]|另外|还想问|并且/u).map((s) => s.trim()).filter(Boolean);
     const subIntents = new Set(subQuestions.map(replyIntent).filter((value) => value !== 'general'));

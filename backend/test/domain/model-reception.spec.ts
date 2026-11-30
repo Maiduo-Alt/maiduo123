@@ -660,5 +660,27 @@ test.each([
   expect(mock).not.toHaveBeenCalled();
 });
 
+it('买家补充推送身高体重后，客服给出具体尺码推荐直接命中规则通过', async () => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    {
+      question: '我身高162厘米，体重100斤，麻烦帮我参考一下尺码。',
+      reply: '根据您的身高体重，这边建议您穿M码会比较合适的哦。',
+      history: [
+        { role: 'buyer', content: '亲，平时穿M你们家偏大吗' },
+        { role: 'agent', content: '您的身高体重辛苦给我发一下，我这边给您推荐合适的尺码' },
+        { role: 'buyer', content: '我身高162厘米，体重100斤，麻烦帮我参考一下尺码。' },
+      ],
+      goals: [],
+      judgmentVersion: 2,
+    },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved: true, decisionSource: 'fit-sizing' });
+  expect(mock).not.toHaveBeenCalled();
+});
+
+
 
 

@@ -1,4 +1,4 @@
-import { buyerMeasurements } from '../../domain/buyer-measurements';
+import { buyerMeasurements, isAskingForBuyerMeasurements } from '../../domain/buyer-measurements';
 import { shippingConditionsCompatible } from '../../domain/shipping-context';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Inject } from '@nestjs/common';
@@ -1328,12 +1328,14 @@ export class ReceptionService implements OnModuleInit {
       (!hasSemanticGoals && judgePassed) ||
       (hasSemanticGoals && stanceResolved);
 
-    // 新版仅在确实需要买家补充资料时回复；历史会话保留原有口径。
+    // 真实接待中，客服索要身材数据是为了更精准地推荐尺码；
+    // 只要本轮尚未解决且客服在尺码/版型/偏差问题下索要身高体重，模拟买家自动推送身材数据。
     const latestReply = judgedReplies[judgedReplies.length - 1]?.content || '';
-    const needsMeasurements = latestRule?.judgmentVersion === 2
-      ? latestAssessment?.intent === 'size-recommendation' && latestAssessment?.status === 'partial'
-      : /(?:提供|告诉|告知|测量|量一下).{0,24}(?:身高|体重|腰围|臀围|腰臀围)/u.test(latestReply);
-    if (followUps < (maxFollowUps ?? 2) && /尺码|码数|穿什么码|穿多大|版型|选.{0,8}码/u.test(question.question) && needsMeasurements) {
+    const isSizingQuestion = /尺码|码数|穿什么码|穿多大|版型|选.{0,8}码|偏大|偏小|梨形|身材|合身/u.test(question.question);
+    const needsMeasurements = !resolved && (latestRule?.judgmentVersion === 2
+      ? (latestAssessment?.intent === 'size-recommendation' && latestAssessment?.status === 'partial') || isAskingForBuyerMeasurements(latestReply)
+      : isAskingForBuyerMeasurements(latestReply));
+    if (followUps < (maxFollowUps ?? 2) && isSizingQuestion && needsMeasurements) {
       const buyerMessages = await this.db.many<{ content: string; seq: number }>(
         `SELECT content, seq FROM messages WHERE session_id = $1 AND sender = 'buyer' ORDER BY id`, [sessionId],
       );
