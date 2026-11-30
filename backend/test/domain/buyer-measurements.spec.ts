@@ -1,4 +1,4 @@
-import { buyerMeasurements } from '../../src/domain/buyer-measurements';
+import { buyerMeasurements, hasBuyerProvidedMeasurements, isAskingForBuyerMeasurements } from '../../src/domain/buyer-measurements';
 
 describe('模拟买家身材信息', () => {
   it('优先沿用本会话买家已提供的数据', () => {
@@ -19,4 +19,17 @@ describe('模拟买家身材信息', () => {
     expect(buyerMeasurements(201, ['身高165厘米']).heightCm).toBe(165);
     expect(buyerMeasurements(201, ['体重110斤']).weightJin).toBe(110);
   });
+  it('准确识别各类索要客户身材数据的自然话术，且不误伤已推荐尺码的答复', () => {
+    expect(isAskingForBuyerMeasurements('您的身高体重辛苦给我发一下，我这边给您推荐合适的尺码')).toBe(true);
+    expect(isAskingForBuyerMeasurements('亲，身高体重多少呀？我帮您推荐尺码')).toBe(true);
+    expect(isAskingForBuyerMeasurements('亲亲，方便说下身高体重和三围吗？')).toBe(true);
+    expect(isAskingForBuyerMeasurements('麻烦提供一下您的身高体重哦')).toBe(true);
+    expect(isAskingForBuyerMeasurements('根据您的身高体重，建议穿M码会比较合适的')).toBe(false);
+  });
+  it('准确识别买家是否已经提供身高体重', () => {
+    expect(hasBuyerProvidedMeasurements(['亲，我158/92穿什么码'])).toBe(true);
+    expect(hasBuyerProvidedMeasurements(['我身高162厘米，体重100斤'])).toBe(true);
+    expect(hasBuyerProvidedMeasurements(['平时穿M你们家偏大吗'])).toBe(false);
+  });
 });
+
