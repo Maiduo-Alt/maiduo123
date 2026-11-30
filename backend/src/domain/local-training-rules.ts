@@ -5,7 +5,7 @@ import { isOnlyPromiseOrWaitReply, isPendingVerification, isPerfunctory } from '
 import type { ModelReceptionInput, ModelReceptionResult } from './model-reception';
 
 const LEADING_PRODUCT_LINK_RE = /^(?:【商品链接】|https?:\/\/\S+$)/u;
-const GREETING_LINE_RE = /^(?:(?:亲爱的|亲亲|亲|您好|你好|哈喽|在吗|在不在|有人吗|在不在呀)[～~？?！!，,。\s]*)+$/u;
+const GREETING_LINE_RE = /^(?:(?:亲爱的|亲亲|亲|您好|你好|哈喽|客服在吗|有人在吗|有人吗|在不在呀|在不在|在吗)[～~？?！!，,。\s]*)+$/u;
 
 function stripLeadingNoiseLines(raw: string): string {
   const lines = String(raw || '').split('\n').map((line) => line.trim()).filter(Boolean);
@@ -22,15 +22,43 @@ function normalizeQuestion(raw: string): string {
 }
 
 function assessColorDifference(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
-  // Only standalone comparisons of the product color, not compound or conditional questions.
-  if (input.judgmentVersion !== 2 || input.goals.length || /[？?；;\n]|以及|顺便|还有|或者|而且|尺寸|尺码|材质|发货|多久|怎么办|怎么处理|退换|退货|买家秀|视频/u.test(question) ||
-      !/(?:(?:会不会|有没有|会|有)色差(?:吗|嘛|么|呢|不)?|(?:色差|颜色差异|颜色差别).{0,10}(?:吗|嘛|么|呢|大不大|大吗|多大|明显不明显|明显|严重)|颜色.{0,9}(?:差得|差别|一样|一致).{0,8}(?:吗|嘛|么|呢|多不多))$/u.test(question)) {
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
+  const isColorFollowUp = /(?:关于[“"']?[^”"'\n]{0,20}(?:色差|颜色差异|颜色差别)[^”"'\n]{0,8}[”"']?[，,\s]*(?:还有)?(?:哪些|什么)?(?:需要)?注意|(?:色差|颜色差异|颜色差别).{0,12}(?:注意|注意事项))/u.test(question)
+    && !/[\n；;]|以及|顺便|或者|而且|尺寸|尺码|材质|发货|多久|怎么办|怎么处理|退换|退货|买家秀|视频/u.test(question);
+  const isDirectColor = !/[？?；;\n]|以及|顺便|还有|或者|而且|尺寸|尺码|材质|发货|多久|怎么办|怎么处理|退换|退货|买家秀|视频/u.test(question)
+    && /(?:(?:会不会|有没有|会|有)色差(?:吗|嘛|么|呢|不)?|(?:色差|颜色差异|颜色差别).{0,10}(?:吗|嘛|么|呢|大不大|大吗|多大|明显不明显|明显|严重)|颜色.{0,9}(?:差得|差别|一样|一致).{0,8}(?:吗|嘛|么|呢|多不多))$/u.test(question);
+  // Only standalone comparisons or follow-up notices of the product color, not compound or conditional questions.
+  if (input.judgmentVersion !== 2 || input.goals.length || (!isDirectColor && !isColorFollowUp)) {
     return undefined;
   }
   const result = assessAutomaticReply({ question: '色差大吗', buyerText: input.question, keyPoints: [], reply: input.reply }, 2);
   const unrelatedAttribute = /聚酯|面料|材质|售后|退货|联系客服/u.test(input.reply) &&
     !/色差|颜色|显色|偏深|偏浅|偏色|光线|屏幕|主图|实物/u.test(input.reply);
+  if (isColorFollowUp) {
+    if (result.pass) {
+      return {
+        provider: 'local', decisionSource: 'color-difference', resolved: true,
+        reason: '答复说明了色差程度或影响因素与核对方式', matchedPoints: [], buyerReply: '',
+        evidence: result.evidence || [],
+      };
+    }
+    const clauses = input.reply.split(/[，,。；;！!\n]/u).map((part) => part.trim()).filter((part) => !!part && !/[？?]/u.test(part));
+    const factorAndCheck = clauses.filter((part) =>
+      !/不确定|不清楚|不知道|核实|查一下|待确认/u.test(part) &&
+      (/光线|灯光|屏幕|显示器|拍摄|色温|显色|偏深|偏浅|偏色/u.test(part) || /自然光|实物为准|对照.{0,8}(?:实拍|细节图)/u.test(part)));
+    if (factorAndCheck.length && /光线|灯光|屏幕|显示器|拍摄|色温|显色|自然光/u.test(input.reply)) {
+      return {
+        provider: 'local', decisionSource: 'color-difference', resolved: true,
+        reason: '答复说明了色差影响因素及核对建议', matchedPoints: [], buyerReply: '',
+        evidence: factorAndCheck.slice(0, 2),
+      };
+    }
+    return {
+      provider: 'local', decisionSource: 'color-difference', resolved: false,
+      reason: result.reason || '尚未说明色差注意事项或影响因素', matchedPoints: [], buyerReply: '',
+      evidence: [],
+    };
+  }
   const mediaRedirectOnly = !result.pass &&
     /实拍图|买家秀|详情页|评价区|晒图/u.test(input.reply) &&
     !/色差|偏深|偏浅|偏色|基本一样|几乎一样|差别不大|差不多|还原/u.test(input.reply);
@@ -510,7 +538,7 @@ function assessExchangePolicy(input: ModelReceptionInput): ModelReceptionResult 
 }
 
 function assessFitAndSizing(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const isPearFit = /梨形|微胖|胯宽/u.test(question) && /显瘦|遮肉|合适|适合|友好|能穿/u.test(question);
   const isSizeDeviation = /偏大|偏小|尺码.{0,4}(?:正|标准)|码数.{0,4}(?:正|标准)/u.test(question);
   const isSizingGuide = /怎么(?:选|挑)(?:尺码|码数?|合适)|如何(?:选|挑)(?:尺码|码数?)|(?:尺码|码数).{0,4}(?:怎么|如何)(?:选|挑)|(?:选|穿|买|拍|挑)(?:什么|多大|哪个|哪)(?:尺码|码数?|合适)?|推荐.{0,6}(?:尺码|码数?)|选码.{0,8}(?:参考|围度|注意)|(?:穿|拍|买|选)\s*[SMLX]{1,4}\s*码.{0,6}(?:合适|可以|行|怎么样)|不知道.{0,4}(?:选|穿|买).{0,4}(?:尺码|码数?)|尺码合适/iu.test(question);
@@ -543,7 +571,14 @@ function assessFitAndSizing(input: ModelReceptionInput): ModelReceptionResult | 
     const evidence = clauses.filter((part) =>
       /(?:标准|正常|正码|不偏大|不偏小|不会偏大|不会偏小|不大不小|偏大|偏小|略宽松|偏宽松|略修身|偏修身|偏紧|按平时.{0,4}码|拍平时.{0,4}码)/u.test(part) &&
       !/不确定|不清楚|不知道|核实|查一下/u.test(part));
-    if (!evidence.length) return undefined;
+    if (!evidence.length) {
+      const asksBodyInfoOnly = /(?:身高|体重|腰围|臀围|胸围)/u.test(input.reply);
+      return {
+        provider: 'local', decisionSource: 'fit-sizing', resolved: false,
+        reason: asksBodyInfoOnly ? '仅索要身高体重，尚未回答尺码是否偏大或偏小' : '尚未回答尺码是否偏大或偏小',
+        matchedPoints: [], buyerReply: '', evidence: [],
+      };
+    }
     return { provider: 'local', decisionSource: 'fit-sizing', resolved: true,
       reason: '答复明确说明了尺码标准或偏大偏小情况', evidence: evidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
   }

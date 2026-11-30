@@ -618,4 +618,47 @@ test.each([
   expect(mock).not.toHaveBeenCalled();
 });
 
+test.each([
+  [
+    '有人在吗\n亲，平时穿M你们家偏大吗\n我平时一般穿常规码，想拿准一点',
+    '您的身高体重辛苦给我发一下，我这边给您推荐合适的尺码',
+    false,
+    'fit-sizing',
+  ],
+  [
+    '有人在吗\n亲，平时穿M你们家偏大吗\n我平时一般穿常规码，想拿准一点',
+    '亲亲，这款尺码是标准的哦，不偏大也不偏小，按平时穿的M码拍就可以。',
+    true,
+    'fit-sizing',
+  ],
+  [
+    '关于“实物和详情页图片色差大吗”，还有哪些需要注意的呢？',
+    '亲亲，拍摄光线和屏幕可能带来轻微色差，您可以对照详情页实拍图哦。',
+    true,
+    'color-difference',
+  ],
+  [
+    '亲，关于“实物和详情页图片色差大吗”，还有哪些需要注意的呢？',
+    '亲亲，拍摄光线和屏幕可能带来轻微色差，您可以对照详情页实拍图哦。',
+    true,
+    'color-difference',
+  ],
+  [
+    '【商品链接】https://haohuo.jinritemai.com/views/product/item2?id=3407\n麻烦问一下，实物和详情页图片色差大吗\n想心里先有个底',
+    '亲，您可以看一下，这个是我们家的实拍图，您也可以查看商品详情页的买家秀哦。',
+    false,
+    'color-difference',
+  ],
+])('11/30 L1 报告回归（AT20261130-5442/4327）：%s', async (question, reply, resolved, decisionSource) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, history: [{ role: 'buyer', content: question }], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved, decisionSource });
+  expect(mock).not.toHaveBeenCalled();
+});
+
+
 
