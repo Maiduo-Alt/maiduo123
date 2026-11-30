@@ -71,7 +71,7 @@ const ONLY_PROMISE_REPLY = /^(?:亲|您好|你好|在的|好的|嗯嗯|[，,。�
 
 const WASH_CARE_CONTEXT_RE = /洗|晾|晒|护|保养|打理/u;
 const WASH_CARE_LEAK_RE = /机洗|手洗|干洗|晾晒|洗标|水洗标/u;
-const PROMPT_ECHO_RE = /未标注材质时|未标注机洗时|按洗标且确认前轻柔手洗可通过/u;
+const PROMPT_ECHO_RE = /未标注材质时|未标注机洗时|按洗标且确认前轻柔手洗可通过|我帮您查一下\/看看|看看\/处理一下|查一下\/看看\/处理一下/u;
 const EXPLICIT_DATE_RE = /(?:20\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]|20\d{2}[-/]\d{1,2}[-/]\d{1,2})/gu;
 
 function sanitizeLocalModelReason(question: string, reply: string, resolved: boolean, rawReason: string): string {
@@ -79,11 +79,11 @@ function sanitizeLocalModelReason(question: string, reply: string, resolved: boo
   const fallback = resolved ? '答复与当前问题对应' : '回复未直接回答当前问题';
   if (!reason) return fallback;
   const combinedContext = `${question}\n${reply}`;
-  // 1) 拦截小模型复读 system prompt 里的洗护例句（如问走线/色差却吐出“未标注机洗/轻柔手洗/自然晾晒”）
+  // 1) 拦截小模型复读 system prompt 里的洗护例句或斜杠示例词（如“我帮您查一下/看看/处理一下”）
   if (WASH_CARE_LEAK_RE.test(reason) && !WASH_CARE_CONTEXT_RE.test(combinedContext)) {
     return fallback;
   }
-  if (PROMPT_ECHO_RE.test(reason) && !/洗标|手洗/u.test(reply)) {
+  if (PROMPT_ECHO_RE.test(reason) && (!/洗标|手洗/u.test(reply) || /\/看看|\/处理一下/u.test(reason))) {
     return fallback;
   }
   // 2) 拦截小模型把 facts 里的承诺发货日期（如 2026年12月2日）编造成客服答复内容

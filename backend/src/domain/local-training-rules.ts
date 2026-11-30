@@ -350,7 +350,7 @@ function assessOuterwearColor(input: ModelReceptionInput): ModelReceptionResult 
 }
 
 function assessCraftAndAfterSale(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   if (/[\n；;？?]|发货|物流|尺码|换码|色差|面料|含棉|聚酯|机洗|干洗|外套|鞋/u.test(question)) return undefined;
 
   const isEdgeCraft = /包边|锁边/u.test(question);
@@ -374,7 +374,13 @@ function assessCraftAndAfterSale(input: ModelReceptionInput): ModelReceptionResu
       /(?:详情|商品页|页面|资料).{0,14}(?:未|没有|没|暂未)(?:单独|明确|具体)?(?:标注|标明|写明|注明|说明|写|标)|(?:实拍|细节图|实物|收到后).{0,12}(?:查看|检查|确认|为准)/u.test(part) &&
       !/如果|假如|可能/u.test(part));
     const evidence = directCraft.length ? directCraft : disclosure;
-    if (!evidence.length) return undefined;
+    if (!evidence.length) {
+      if (/实拍图|细节图|详情页|售后/u.test(input.reply)) {
+        return { provider: 'local', decisionSource: 'craft-aftersale', resolved: false,
+          reason: '仅引导查看实拍图或联系售后，未明确说明是包边还是锁边工艺', matchedPoints: [], buyerReply: '', evidence: [] };
+      }
+      return undefined;
+    }
     return { provider: 'local', decisionSource: 'craft-aftersale', resolved: true,
       reason: '答复说明了包边/锁边工艺情况或核实方式', evidence: evidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
   }
