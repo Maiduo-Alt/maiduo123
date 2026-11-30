@@ -681,6 +681,38 @@ it('买家补充推送身高体重后，客服给出具体尺码推荐直接命�
   expect(mock).not.toHaveBeenCalled();
 });
 
+test.each([
+  ['你好呀，请问是包边还是锁边？\n麻烦帮我看下哦～', '亲亲，可以对照商品详情页的缝线实拍图哦，如收到有开线可联系售后处理。', false, 'craft-aftersale'],
+  ['在吗\n麻烦问一下，是包边还是锁边？', '亲亲，可以对照商品详情页的缝线实拍图哦，如收到有开线可联系售后处理。', false, 'craft-aftersale'],
+  ['你好呀，请问是包边还是锁边？', '亲亲，这款内部采用的是整齐锁边工艺，防脱线不易开线哦。', true, 'craft-aftersale'],
+])('包边/锁边工艺回归（28351/28459/28523）：%s', async (question, reply, resolved, decisionSource) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, history: [{ role: 'buyer', content: question }], goals: [], judgmentVersion: 2 },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved, decisionSource });
+  expect(mock).not.toHaveBeenCalled();
+});
+
+it('本地小模型复读 prompt 斜杠示例词（我帮您查一下/看看/处理一下）时自动净化', async () => {
+  const mock = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      message: { content: JSON.stringify({ resolved: true, reason: '我帮您查一下/看看/处理一下', evidence: [] }) },
+      done_reason: 'stop',
+    }),
+  });
+  const verdict = await evaluateWithModels(
+    { question: '走线整齐吗？', reply: '亲亲，可以对照商品详情页的缝线实拍图哦，如收到有开线可联系售后处理。', history: [], goals: [], judgmentVersion: 2 },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict.reason).not.toContain('我帮您查一下/看看/处理一下');
+});
+
+
 
 
 
