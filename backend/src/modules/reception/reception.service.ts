@@ -1,4 +1,4 @@
-import { buyerMeasurements, isAskingForBuyerMeasurements } from '../../domain/buyer-measurements';
+import { buildBuyerMeasurementReply, isAskingForBuyerMeasurements } from '../../domain/buyer-measurements';
 import { shippingConditionsCompatible } from '../../domain/shipping-context';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Inject } from '@nestjs/common';
@@ -1341,8 +1341,7 @@ export class ReceptionService implements OnModuleInit {
       );
       let response: string;
       if (latestRule?.judgmentVersion === 2) {
-        const measurement = buyerMeasurements(sessionId, buyerMessages.map((message) => message.content));
-        response = `我身高${measurement.heightCm}厘米，体重${measurement.weightJin}斤，麻烦帮我参考一下尺码。`;
+        response = buildBuyerMeasurementReply(sessionId, buyerMessages.map((message) => message.content), latestReply);
       } else {
         const buyerText = buyerMessages.filter((message) => message.seq === session.current_seq).map((message) => message.content).join(' ');
         const hasMeasurements = /\d{2,3}\s*[/／]\s*\d{2,3}/u.test(buyerText) ||
