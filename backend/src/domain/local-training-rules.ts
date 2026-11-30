@@ -709,7 +709,38 @@ function assessSimpleTopic(input: ModelReceptionInput): ModelReceptionResult | u
   return undefined;
 }
 
-export function assessLocalTrainingRules(input: ModelReceptionInput): ModelReceptionResult | undefined {
+function isNonSubstantiveReply(reply: string, question: string): boolean {
+  const text = String(reply || '').trim();
+  if (!text) return true;
+  return isGreetingOnlyReply(text)
+    || EMPTY_ACK_OR_WAIT.test(text)
+    || isOnlyPromiseOrWaitReply(text)
+    || isPerfunctory({ question: normalizeQuestion(question), keyPoints: [], reply: text, buyerText: question });
+}
+
+/**
+ * 真实接待场景下，客服经常分 1~3 句把同一轮客户需求说明白
+ * （例如先发“亲 是现货的哦”，再发“下单后48小时内发出哦”）。
+ * 若当前回复本身为纯招呼/纯敷衍/纯等待则不合并，防止拿旧消息掩盖当前敷衍。
+ */
+export function buildRoundCombinedReply(
+  priorRoundReplies: string[] | undefined,
+  currentReply: string,
+  question: string,
+  maxReplies = 3,
+): string | null {
+  if (!priorRoundReplies?.length || maxReplies < 2) return null;
+  const current = String(currentReply || '').trim();
+  if (isNonSubstantiveReply(current, question)) return null;
+  const validPrior = priorRoundReplies
+    .map((item) => String(item || '').trim())
+    .filter((item) => !!item && item !== current && !isNonSubstantiveReply(item, question))
+    .slice(-(maxReplies - 1));
+  if (!validPrior.length) return null;
+  return [...validPrior, current].join('\n');
+}
+
+function assessLocalTrainingRulesSingle(input: ModelReceptionInput): ModelReceptionResult | undefined {
   if (input.judgmentVersion !== 2) return undefined;
   if (input.goals.length) return assessGreetingOnly(input) ?? assessWaitOrPerfunctory(input);
   return assessGreetingOnly(input)
@@ -731,4 +762,23 @@ export function assessLocalTrainingRules(input: ModelReceptionInput): ModelRecep
     ?? assessFitAndSizing(input)
     ?? assessSimpleTopic(input)
     ?? assessWaitOrPerfunctory(input);
+}
+
+export function assessLocalTrainingRules(input: ModelReceptionInput): ModelReceptionResult | undefined {
+  const single = assessLocalTrainingRulesSingle(input);
+  if (single?.resolved) return single;
+  if (single?.decisionSource === 'greeting-only' || single?.decisionSource === 'perfunctory-wait') {
+    return single;
+  }
+  const combined = buildRoundCombinedReply(input.priorRoundReplies, input.reply, input.question, 3);
+  if (combined) {
+    const merged = assessLocalTrainingRulesSingle({ ...input, reply: combined, priorRoundReplies: undefined });
+    if (merged?.resolved) {
+      return {
+        ...merged,
+        reason: merged.reason.startsWith('结合本轮多句回复') ? merged.reason : `结合本轮多句回复：${merged.reason}`,
+      };
+    }
+  }
+  return single;
 }

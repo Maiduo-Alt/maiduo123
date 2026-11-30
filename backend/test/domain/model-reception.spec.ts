@@ -570,3 +570,52 @@ it('本地小模型返回与当前问题无关的洗护模板理由或编造日�
   expect(dateVerdict.reason).not.toContain('2026年12月2日');
 });
 
+test.each([
+  [
+    '这条裙子是现货吗，拍下后多久能发货',
+    ['亲 是现货的哦'],
+    '下单后48小时内按排单顺序发出哦',
+    true,
+    'shipping-logistics',
+  ],
+  [
+    '休闲一点，外套和鞋子怎么搭配？',
+    ['外套可以搭米白色短款针织开衫哦'],
+    '鞋子配小白鞋或者乐福鞋都很百搭',
+    true,
+    'outer-shoe-styling',
+  ],
+  [
+    '这条裙子是现货吗，拍下后多久能发货',
+    ['亲亲，先帮您看了库存', '这款目前是有现货的哦'],
+    '拍下后48小时内安排发货哈',
+    true,
+    'shipping-logistics',
+  ],
+  [
+    '这条裙子是现货吗，拍下后多久能发货',
+    ['亲 是现货的哦'],
+    '好的',
+    false,
+    'shipping-logistics',
+  ],
+  [
+    '清洗后应该怎么晾晒这件衣服呢？',
+    ['建议您可以使用温水浸泡下也是可以的哈'],
+    '这款不支持机洗哦',
+    false,
+    'drying-method',
+  ],
+])('轮次级 1-3 句分条回复合并判定：%s', async (question, priorRoundReplies, reply, resolved, decisionSource) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, priorRoundReplies, history: [{ role: 'buyer', content: question }], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved, decisionSource });
+  if (resolved) expect(verdict.reason).toContain('结合本轮多句回复');
+  expect(mock).not.toHaveBeenCalled();
+});
+
+

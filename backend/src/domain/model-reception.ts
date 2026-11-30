@@ -6,6 +6,8 @@ export interface ModelReceptionInput {
   goals: { id: string; points: { id: string; label: string }[] }[];
   history: { role: 'buyer' | 'agent'; content: string }[];
   reply: string;
+  /** 本轮（当前买家问题下）客服此前已发出的回复，用于支持 1~3 句分条说明白客户需求点的轮次级判定。 */
+  priorRoundReplies?: string[];
   judgmentVersion?: 2;
   facts?: {
     product?: { title?: string; attributes?: unknown[]; services?: string[]; stock?: number };
