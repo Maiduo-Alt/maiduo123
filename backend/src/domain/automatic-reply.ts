@@ -227,12 +227,15 @@ function assessAutomaticReplyStrict(ctx: JudgeContext & { buyerContext?: string[
         return { ...assessment(intent, evidence, [], false), acceptedGuidance: true };
       }
     }
-    const guidanceSource = /含棉|棉含量|棉的比例/u.test(ctx.question)
+    const isCottonGuidance = /含棉|棉含量|棉的比例/u.test(ctx.question);
+    const guidanceSource = isCottonGuidance
       ? /成分(?:标签|标|表)|吊牌|洗标|商品详情页/u
       : /包边|锁边|走线|缝线/u.test(ctx.question)
         ? /实拍|细节图|缝线|走线|缝边|包边|锁边|质检/u
         : intent === 'dry-clean-required' || intent === 'dry-clean-allowed' ? /洗标|洗涤标签|洗涤说明/u : null;
-    const informationLimit = /未标(?:注|明)?|没有明确|没有(?:具体|完整|可确认)|资料不足|信息不全|无法确认|不能确认|暂(?:时)?不清楚|以.{0,14}(?:为准|标注为准)/u;
+    const informationLimit = isCottonGuidance
+      ? /未标(?:注|明)?|没(?:有)?(?:单独|明确|具体)?(?:标(?:注|明)?|写明|注明|给出)|没有明确|没有(?:具体|完整|可确认)|资料不足|信息不全|无法确认|不能确认|暂(?:时)?不清楚/u
+      : /未标(?:注|明)?|没有明确|没有(?:具体|完整|可确认)|资料不足|信息不全|无法确认|不能确认|暂(?:时)?不清楚|以.{0,14}(?:为准|标注为准)/u;
     const nextStep = /核对|核实|查看|查阅|确认后|参考|对照|以.{0,14}为准/u;
     if (guidanceSource?.test(ctx.reply) && informationLimit.test(ctx.reply) && nextStep.test(ctx.reply) &&
         !/(?:无法|不能|不用|不必|无需)(?:再|去|帮您)?(?:查看|核对|核实|参考)/u.test(ctx.reply)) {
@@ -311,9 +314,12 @@ function assessAutomaticReplyStrict(ctx: JudgeContext & { buyerContext?: string[
         const relativeArrival = RELATIVE_DAY.test(part) && arrival;
         return ((duration && (arrival || shortDuration)) || relativeArrival) && !NEGATED_TIMING.test(part);
       });
-      const shippingOnly = SHIP_DURATION_RE.test(ctx.reply) && !evidence.length;
+      const isShipTiming = SHIP_DURATION_RE.test(ctx.reply) || SHIP_RELATIVE_DAY_RE.test(ctx.reply);
+      const isExpeditePromise = /(?:加急|优先|尽快|备注).{0,6}(?:发|发货|发出|出库|安排)/u.test(ctx.reply);
+      const shippingOnly = (isShipTiming || isExpeditePromise) && !evidence.length;
       const result = assessment('delivery-time', evidence, evidence.length ? [] : ['尚未说明到货时效'], pendingVerification);
-      return shippingOnly && !pendingVerification ? { ...result, status: 'unsupported', reason: '发货时间不能替代到货时间' }
+      return shippingOnly && !pendingVerification
+        ? { ...result, status: 'unsupported', reason: isShipTiming ? '发货时间不能替代到货时间' : '加急发出承诺不能替代到货时间' }
         : result.pass ? { ...result, acceptedGuidance: true } : result;
     }
     if (/物流|快递/u.test(ctx.question) && /哪里|在哪|如何查看|怎么查看|怎么查|查询|查看/u.test(ctx.question)) {

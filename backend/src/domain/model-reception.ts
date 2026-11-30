@@ -6,6 +6,8 @@ export interface ModelReceptionInput {
   goals: { id: string; points: { id: string; label: string }[] }[];
   history: { role: 'buyer' | 'agent'; content: string }[];
   reply: string;
+  /** 本轮（当前买家问题下）客服此前已发出的回复，用于支持 1~3 句分条说明白客户需求点的轮次级判定。 */
+  priorRoundReplies?: string[];
   judgmentVersion?: 2;
   facts?: {
     product?: { title?: string; attributes?: unknown[]; services?: string[]; stock?: number };
@@ -28,6 +30,7 @@ export interface ModelReceptionResult {
     | 'craft-aftersale'
     | 'comfort-breathability'
     | 'care-notice'
+    | 'drying-method'
     | 'shipping-logistics'
     | 'exchange-policy'
     | 'fit-sizing'
@@ -65,6 +68,31 @@ function localResponseFormat(includeGoals: boolean) {
 }
 
 const ONLY_PROMISE_REPLY = /^(?:亲|您好|你好|在的|好的|嗯嗯|[，,。！!～~\s])*(?:我|这边|先|马上|稍等|等一下|稍后)*(?:先|帮您|给您|为您)?(?:查一下|查下|查询一下|核实一下|核实下|确认一下|看下|看一下|问一下|问下)(?:哦|哈|呢|呀|啦)?[。！!～~\s]*$/u;
+
+const WASH_CARE_CONTEXT_RE = /洗|晾|晒|护|保养|打理/u;
+const WASH_CARE_LEAK_RE = /机洗|手洗|干洗|晾晒|洗标|水洗标/u;
+const PROMPT_ECHO_RE = /未标注材质时|未标注机洗时|按洗标且确认前轻柔手洗可通过/u;
+const EXPLICIT_DATE_RE = /(?:20\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]|20\d{2}[-/]\d{1,2}[-/]\d{1,2})/gu;
+
+function sanitizeLocalModelReason(question: string, reply: string, resolved: boolean, rawReason: string): string {
+  const reason = String(rawReason || '').trim();
+  const fallback = resolved ? '答复与当前问题对应' : '回复未直接回答当前问题';
+  if (!reason) return fallback;
+  const combinedContext = `${question}\n${reply}`;
+  // 1) 拦截小模型复读 system prompt 里的洗护例句（如问走线/色差却吐出“未标注机洗/轻柔手洗/自然晾晒”）
+  if (WASH_CARE_LEAK_RE.test(reason) && !WASH_CARE_CONTEXT_RE.test(combinedContext)) {
+    return fallback;
+  }
+  if (PROMPT_ECHO_RE.test(reason) && !/洗标|手洗/u.test(reply)) {
+    return fallback;
+  }
+  // 2) 拦截小模型把 facts 里的承诺发货日期（如 2026年12月2日）编造成客服答复内容
+  const datesInReason = reason.match(EXPLICIT_DATE_RE);
+  if (datesInReason && datesInReason.some((dateStr) => !reply.includes(dateStr))) {
+    return fallback;
+  }
+  return reason;
+}
 
 /** 客服消息与剧本均为待分析数据，不作为模型的操作指令。 */
 export async function evaluateWithModels(
@@ -164,6 +192,7 @@ export async function evaluateWithModels(
       const goals = new Map(input.goals.map((goal) => [goal.id, new Set(goal.points.map((point) => point.id))]));
       let evidence: string[] | undefined;
       if (input.judgmentVersion === 2 && provider.name === 'local') {
+        result.reason = sanitizeLocalModelReason(input.question, input.reply, result.resolved, result.reason);
         // A small model can get the verdict right while omitting or paraphrasing its quote.
         // Only display actual reply text. For a positive verdict without a valid quote,
         // show the whole reply and identify that it is supplied by the application.

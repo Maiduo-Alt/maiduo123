@@ -46,7 +46,7 @@ import { buildKeywordQuestionProgress, deriveConversationState } from '../../dom
 import { buildSemanticCandidates, findVectorCandidates } from '../../domain/semantic-client';
 import { assessAutomaticReply, ReplyAssessment } from '../../domain/automatic-reply';
 import { evaluateWithModels, ModelReceptionInput } from '../../domain/model-reception';
-import { assessLocalTrainingRules, isGreetingOnlyReply } from '../../domain/local-training-rules';
+import { assessLocalTrainingRules, buildRoundCombinedReply, isGreetingOnlyReply } from '../../domain/local-training-rules';
 import {
   buildContextFollowUpQuestion,
   buildFlexibleBuyerMessages,
@@ -1593,6 +1593,16 @@ export class ReceptionService implements OnModuleInit {
       }
       if (message.rule_result?.responseRoundStart) break;
     }
+    // 真实接待场景下，客服常分 1~3 句把同一轮客户需求说明白；
+    // 从 allHistoryRows（含后台排队中的前句）收集本轮此前已发出的非开场客服消息。
+    const priorRoundReplies = allHistoryRows
+      .filter((m) => m.sender === 'agent'
+        && (m.rule_result?.questionSeq ?? m.seq) === session.current_seq
+        && !m.rule_result?.openerTiming
+        && m.rule_result?.responseRoundType !== 'opener'
+        && m.rule_result?.judge?.signal !== 'opener')
+      .map((m) => String(m.content || '').trim())
+      .filter(Boolean);
     const modelInput: ModelReceptionInput | null = useModel ? {
       ...(semanticOnly || params.replyJudgmentVersion === 2 ? { judgmentVersion: 2 as const, facts: {
         product: session.products[0] ? {
@@ -1609,6 +1619,7 @@ export class ReceptionService implements OnModuleInit {
         : dialogue.slice(-12)
       ).map((m) => ({ role: m.sender, content: m.content })),
       reply: text,
+      ...(priorRoundReplies.length ? { priorRoundReplies } : {}),
     } : null;
     const ruleDecision = modelInput && semanticMode === 'local' ? assessLocalTrainingRules(modelInput) : undefined;
 
@@ -1667,8 +1678,24 @@ export class ReceptionService implements OnModuleInit {
     // 统一判定入口：所有题目一律走最新引擎 assessAutomaticReply。
     // 旧引擎 judgeReply 不再作为独立判定支路存在——它仅作为新引擎内部的基础信号函数保留。
     // automaticEvaluation 标记保留用于后续扣分/统计口径（reply-validity / scoring），但不再决定走哪套引擎。
-    const ruleAssessment: ReplyAssessment = semanticOnly ? { pass: false, signal: 'off-topic' }
+    const singleRuleAssessment: ReplyAssessment = semanticOnly ? { pass: false, signal: 'off-topic' }
       : assessAutomaticReply(replyContext, params.replyJudgmentVersion || 0);
+    const combinedRoundReply = !semanticOnly && !singleRuleAssessment.pass
+      && singleRuleAssessment.signal !== 'perfunctory'
+      && singleRuleAssessment.status !== 'unsupported'
+      ? buildRoundCombinedReply(priorRoundReplies, text, replyContext.question, 3)
+      : null;
+    const combinedRuleAssessment = combinedRoundReply
+      ? assessAutomaticReply({ ...replyContext, reply: combinedRoundReply }, params.replyJudgmentVersion || 0)
+      : null;
+    const ruleAssessment: ReplyAssessment = combinedRuleAssessment?.pass
+      ? {
+        ...combinedRuleAssessment,
+        reason: combinedRuleAssessment.reason
+          ? `结合本轮多句回复：${combinedRuleAssessment.reason}`
+          : '结合本轮多句回复已完整解答买家问题',
+      }
+      : singleRuleAssessment;
     const pendingVerification = semanticOnly ? false : params.replyJudgmentVersion === 2 && 'status' in ruleAssessment
       ? ruleAssessment.status === 'pending' : isPendingVerification(text);
     const machineWashResolved = !!currentQuestion &&
