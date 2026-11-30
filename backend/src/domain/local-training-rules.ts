@@ -4,8 +4,19 @@ import { assessLocalWashGuidance, hasWashInformation } from './local-wash-guidan
 import { isOnlyPromiseOrWaitReply, isPendingVerification, isPerfunctory } from './reply-judge';
 import type { ModelReceptionInput, ModelReceptionResult } from './model-reception';
 
+const LEADING_PRODUCT_LINK_RE = /^(?:【商品链接】|https?:\/\/\S+$)/u;
+const GREETING_LINE_RE = /^(?:(?:亲爱的|亲亲|亲|您好|你好|哈喽|在吗|在不在|有人吗|在不在呀)[～~？?！!，,。\s]*)+$/u;
+
+function stripLeadingNoiseLines(raw: string): string {
+  const lines = String(raw || '').split('\n').map((line) => line.trim()).filter(Boolean);
+  while (lines.length > 1 && (LEADING_PRODUCT_LINK_RE.test(lines[0]) || GREETING_LINE_RE.test(lines[0]))) {
+    lines.shift();
+  }
+  return lines.join('\n');
+}
+
 function normalizeQuestion(raw: string): string {
-  return stripBuyerQuestionWrapper(raw)
+  return stripBuyerQuestionWrapper(stripLeadingNoiseLines(raw))
     .replace(/^(?:亲|您好|你好|在吗|有人吗|在不在)(?:[，,？?！!\s\n]+)+/u, '')
     .replace(/[？?。、，！!\s]+$/u, '');
 }
@@ -20,6 +31,16 @@ function assessColorDifference(input: ModelReceptionInput): ModelReceptionResult
   const result = assessAutomaticReply({ question: '色差大吗', buyerText: input.question, keyPoints: [], reply: input.reply }, 2);
   const unrelatedAttribute = /聚酯|面料|材质|售后|退货|联系客服/u.test(input.reply) &&
     !/色差|颜色|显色|偏深|偏浅|偏色|光线|屏幕|主图|实物/u.test(input.reply);
+  const mediaRedirectOnly = !result.pass &&
+    /实拍图|买家秀|详情页|评价区|晒图/u.test(input.reply) &&
+    !/色差|偏深|偏浅|偏色|基本一样|几乎一样|差别不大|差不多|还原/u.test(input.reply);
+  if (mediaRedirectOnly) {
+    return {
+      provider: 'local', decisionSource: 'color-difference', resolved: false,
+      reason: '仅引导查看实拍图或买家秀，未正面说明色差程度', matchedPoints: [], buyerReply: '',
+      evidence: [],
+    };
+  }
   if (!result.pass && result.status !== 'unsupported' && result.status !== 'pending' &&
       result.signal !== 'perfunctory' && !unrelatedAttribute) return undefined;
   return {
@@ -92,9 +113,18 @@ function polyesterPercents(text: string): number[] {
 }
 
 const FABRIC_STATEMENT = /(?:有棉|含棉(?!量|比例)|纯棉|全棉|棉质|棉感|棉混纺|棉涤|涤棉|聚酯纤维|涤纶|雪纺|亚麻|棉麻|真丝|桑蚕丝|粘纤|粘胶|莫代尔|莱赛尔|天丝|锦纶|尼龙|氨纶|腈纶|醋酸|羊毛|羊绒|混纺|针织|梭织)/u;
+const GENERIC_DETAIL_PAGE_REDIRECT = /以.{0,16}(?:详情页?|商品页|页面|吊牌|洗标|水洗标|标签|实物).{0,6}(?:标注|显示|写明)?为准/u;
+
+function stripTrailingContextLine(raw: string): string {
+  const lines = raw.split('\n').map((line) => line.trim()).filter(Boolean);
+  while (lines.length > 1 && !/[？?]|多少|几成|什么|哪种|哪|是否|有没有|是不是|吗|呢|多久|什么时候|怎么|如何/u.test(lines[lines.length - 1])) {
+    lines.pop();
+  }
+  return lines.join('\n').replace(/[？?。、，！!\s]+$/u, '');
+}
 
 function assessMaterialDetails(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const cotton = /(?:含棉量|含棉比例|棉含量|棉的比例|棉比例|棉占比)(?:大概|大约|约)?(?:是|有)?(?:多少|几成|百分之几|高吗|高不高)(?:呢|啊|呀|哈|哦|吗)?(?:亲)?$|(?:含(?:有)?(?:多少|几成)棉|棉占多少|棉成分(?:有|是)?多少|(?:有|有没有|含|含有|是不是|是)(?:纯棉|全棉|棉)(?:的|面料|材质|成分)?)(?:呢|啊|呀|哈|哦|吗)?(?:亲)?$/u.test(question);
   const polyester = /(?:是|是不是|是否是|是否为|属于|含有|有没有)(?:聚酯纤维|涤纶)(?:的面料|面料|的)?(?:吗|呢|啊|呀|哈|哦)?(?:亲)?$/u.test(question);
   const generalMaterial = !cotton && !polyester && !/内衬|里衬|填充/u.test(question) &&
@@ -102,8 +132,17 @@ function assessMaterialDetails(input: ModelReceptionInput): ModelReceptionResult
   if ((!cotton && !polyester && !generalMaterial) ||
       /[\n；;？?]|(?:吗|呢|嘛|么)[，,]|还有|以及|并且|还是|注意事项|怎么洗|缩水|透气|会不会|色差|尺码|发货|退换|哪里|在哪/u.test(question) ||
       (!generalMaterial && /什么(?:面料|材质|成分)/u.test(question))) return undefined;
+  const reply = input.reply;
+  const disclosure = materialDisclosure(reply.split(/[。；;！!\n]/u), cotton);
   const product = input.facts?.product;
-  if (!product || !Array.isArray(product.attributes)) return undefined;
+  if (!product || !Array.isArray(product.attributes)) {
+    if (!disclosure.length && GENERIC_DETAIL_PAGE_REDIRECT.test(reply) &&
+        !FABRIC_STATEMENT.test(reply) && !cottonPercents(reply, true).length) {
+      return { provider: 'local', decisionSource: 'material-details', resolved: false,
+        reason: '仅引导查看详情页或吊牌，未说明具体面料成分或资料缺失情况', matchedPoints: [], buyerReply: '', evidence: [] };
+    }
+    return undefined;
+  }
   const attributes = product.attributes.filter((row): row is { name: string; value: unknown } =>
     !!row && typeof row === 'object' && 'name' in row && typeof row.name === 'string' && 'value' in row);
   if (attributes.length !== product.attributes.length) return undefined;
@@ -113,12 +152,10 @@ function assessMaterialDetails(input: ModelReceptionInput): ModelReceptionResult
   const declaredTitle = /\d\s*[%％]\s*(?:聚酯纤维|涤纶|棉(?!感))|(?:含棉量|棉含量|棉占比)\s*\d/u.test(title) ? title
     : /纯棉|全棉/u.test(title) && !/仿|棉感|手感/u.test(title) ? '纯棉' : '';
   const details = [declaredTitle, ...material.map((row) => row.value)];
-  const reply = input.reply;
   const clauses = reply.split(/[，,。；;！!\n]|但是|不过|但(?=不|要|有|含|是)|且(?=不|有|含|是)/u)
     .map((part) => part.trim())
     .filter((part) => !!part && !/[？?]/u.test(part));
   // A disclosure can refer back to the source in the preceding clause of the same reply.
-  const disclosure = materialDisclosure(reply.split(/[。；;！!\n]/u), cotton);
   if (!disclosure.length && MATERIAL_UNCERTAINTY.test(reply)) return undefined;
   const directClauses = clauses.filter((part) => !MATERIAL_UNCERTAINTY.test(part) &&
     !/核实|查一下|待确认|确认后|(?:看标签|帮您|为您|先).{0,6}确认|价格|更贵|便宜|(?:未|没有|没|暂未|暂无)(?:(?:明确|单独|具体)+(?:标注|标明|写明|注明|给出|说明|提供|显示|写|标)?|(?:标注|标明|写明|注明|给出|说明|提供|显示|写|标))/u.test(part));
@@ -163,7 +200,13 @@ function assessMaterialDetails(input: ModelReceptionInput): ModelReceptionResult
     evidence = directClauses.filter((part) => FABRIC_STATEMENT.test(part));
     if (!evidence.length && !known.length && !knownPositive && !knownNegative) evidence = disclosure;
   }
-  if (!evidence.length) return undefined;
+  if (!evidence.length) {
+    if (!disclosure.length && GENERIC_DETAIL_PAGE_REDIRECT.test(reply)) {
+      return { provider: 'local', decisionSource: 'material-details', resolved: false,
+        reason: '仅引导查看详情页或吊牌，未说明具体面料成分或资料缺失情况', matchedPoints: [], buyerReply: '', evidence: [] };
+    }
+    return undefined;
+  }
   return { provider: 'local', decisionSource: 'material-details', resolved: true,
     reason: '答复直接说明了买家询问的成分或资料缺项', evidence: evidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
 }
@@ -366,8 +409,77 @@ function assessCareAndMaterialNotice(input: ModelReceptionInput): ModelReception
     reason: '答复给出了具体的洗护或面料注意事项', evidence: evidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
 }
 
+function assessDryingMethod(input: ModelReceptionInput): ModelReceptionResult | undefined {
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
+  const isDryingQuestion = replyIntent(question) === 'drying-method' || /晾晒|晾干|晒干|暴晒|阴干/u.test(question);
+  if (!isDryingQuestion ||
+      /[\n；;？?]|以及|顺便|还有|水温|机洗|干洗|含棉|聚酯|色差|尺码|发货|退换/u.test(question)) {
+    return undefined;
+  }
+  if (isPerfunctory({ question, keyPoints: [], reply: input.reply, buyerText: input.question }) ||
+      isOnlyPromiseOrWaitReply(input.reply) ||
+      isPendingVerification(input.reply)) {
+    return { provider: 'local', decisionSource: 'drying-method', resolved: false,
+      reason: '回复未说明具体的晾晒方式或注意事项', matchedPoints: [], buyerReply: '', evidence: [] };
+  }
+  const result = assessAutomaticReply({ question, buyerText: input.question, keyPoints: [], reply: input.reply }, 2);
+  if (result.pass && result.evidence?.length) {
+    return { provider: 'local', decisionSource: 'drying-method', resolved: true,
+      reason: '答复说明了具体的晾晒方式或注意事项', evidence: result.evidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
+  }
+  const clauses = input.reply.split(/[，,。；;！!\n]/u).map((part) => part.trim()).filter((part) => !!part && !/[？?]/u.test(part));
+  const dryingEvidence = clauses.filter((part) =>
+    !/不确定|不清楚|不知道|核实|查一下|待确认/u.test(part) && (
+      (/(?:悬挂晾干|挂起来晾|挂晾|平铺晾(?:干|晒)?|平摊晾(?:干|晒)?|自然晾干|阴干|反面晾|反面晒|(?:阴凉|通风).{0,10}(?:晾|晒|风干))/u.test(part) &&
+        !/(?:不要|不能|不宜|不建议|不可|避免).{0,10}(?:悬挂|挂起来|平铺|阴干|自然晾干)/u.test(part)) ||
+      /(?:避免|不要|不能|不宜|不建议|别).{0,6}(?:阳光直射|太阳直射|直射|暴晒|曝晒)/u.test(part)
+    ));
+  if (dryingEvidence.length) {
+    return { provider: 'local', decisionSource: 'drying-method', resolved: true,
+      reason: '答复说明了具体的晾晒方式或注意事项', evidence: dryingEvidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
+  }
+  return { provider: 'local', decisionSource: 'drying-method', resolved: false,
+    reason: '回复未说明具体的晾晒方式或注意事项（如通风阴干、平铺晾干或避免暴晒）', matchedPoints: [], buyerReply: '', evidence: [] };
+}
+
 function assessShippingDeliveryLogistics(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
+  const isStockAndShippingCompound = /(?:现货|有货)/u.test(question) &&
+    /(?:什么时候|多久|几天|多长时间).{0,8}(?:发货|发出|出库)/u.test(question) &&
+    !/[\n；;？?]|色差|尺码|面料|材质|洗|干洗|买家秀|视频|退换/u.test(question);
+  if (isStockAndShippingCompound) {
+    if (isPerfunctory({ question, keyPoints: [], reply: input.reply, buyerText: input.question }) ||
+        isOnlyPromiseOrWaitReply(input.reply) ||
+        isPendingVerification(input.reply)) {
+      return { provider: 'local', decisionSource: 'shipping-logistics', resolved: false,
+        reason: '尚未明确说明是否有现货及发货时效', matchedPoints: [], buyerReply: '', evidence: [] };
+    }
+    const clauses = input.reply.split(/[，,。；;！!\n]/u).map((part) => part.trim()).filter((part) => !!part && !/[？?]/u.test(part));
+    const stockEvidence = clauses.filter((part) =>
+      /(?:现货|有货|库存充足|有库存|缺货|无货|预售)/u.test(part) && !/不确定|不清楚|不知道|核实|查一下|待确认/u.test(part));
+    const shippingCheck = assessAutomaticReply({ question: '拍下后多久能发货', buyerText: input.question, keyPoints: [], reply: input.reply }, 2);
+    const hasStock = stockEvidence.length > 0;
+    const hasShipping = shippingCheck.pass && (shippingCheck.evidence?.length ?? 0) > 0;
+    if (hasStock && hasShipping) {
+      return {
+        provider: 'local', decisionSource: 'shipping-logistics', resolved: true,
+        reason: '答复同时说明了现货情况与发货时效',
+        matchedPoints: [], buyerReply: '',
+        evidence: [...new Set([...stockEvidence, ...(shippingCheck.evidence || [])])].slice(0, 2),
+      };
+    }
+    if (hasStock && !hasShipping) {
+      return { provider: 'local', decisionSource: 'shipping-logistics', resolved: false,
+        reason: '仅说明是否有现货，尚未明确发货时效', matchedPoints: [], buyerReply: '', evidence: stockEvidence.slice(0, 1) };
+    }
+    if (!hasStock && hasShipping) {
+      return { provider: 'local', decisionSource: 'shipping-logistics', resolved: false,
+        reason: '仅说明发货时效，尚未说明是否有现货', matchedPoints: [], buyerReply: '', evidence: (shippingCheck.evidence || []).slice(0, 1) };
+    }
+    return { provider: 'local', decisionSource: 'shipping-logistics', resolved: false,
+      reason: '尚未明确说明是否有现货及发货时效', matchedPoints: [], buyerReply: '', evidence: [] };
+  }
+
   const intent = replyIntent(question);
   if ((intent !== 'shipping-time' && intent !== 'delivery-time' && intent !== 'logistics-location') ||
       /[\n；;？?]|以及|顺便|还有|色差|尺码|面料|材质|洗|干洗|买家秀|视频/u.test(question)) return undefined;
@@ -537,11 +649,11 @@ const TOPIC_RULES: Array<{
   },
   {
     source: 'fabric-behavior',
-    question: /缩水|掉色|褪色|起球|变形|起皱|褶皱|晾晒|暴晒|阴干|水温|温度|洗衣袋|水洗|怎么洗|怎么清洗|怎么手洗|应该怎么洗|如何清洗|如何洗/u,
-    exclude: /机洗|干洗|含棉|聚酯|色差|尺码|发货|哪里|在哪/u,
-    answer: /(?:不会|不易|不怎么|轻微|正常|避免|不要|建议|冷水|温水|常温|30度|低温|浸泡|手洗|水洗|轻柔|中性洗涤|洗衣袋|不支持机洗|不建议机洗|养护|平铺|阴干|通风处|反面|挂烫|熨烫|分开洗|固色|洗标|水洗标|缩水|掉色|褪色|起球|变形|起皱|褶皱|浮色)/u,
+    question: /缩水|掉色|褪色|起球|变形|起皱|褶皱|水温|温度|洗衣袋|水洗|怎么洗|怎么清洗|怎么手洗|应该怎么洗|如何清洗|如何洗/u,
+    exclude: /机洗|干洗|晾晒|晾干|晒干|暴晒|阴干|含棉|聚酯|色差|尺码|发货|哪里|在哪/u,
+    answer: /(?:不会缩水|不易缩水|不会掉色|不易掉色|不会褪色|不易褪色|不会起球|不易起球|不会变形|不易变形|不会起皱|不易起皱|不怎么掉色|不怎么缩水|不怎么起球|轻微浮色|冷水|温水|常温|30度|30℃|40度|40℃|低温|浸泡|手洗|水洗|轻柔|中性洗涤|洗衣袋|不支持机洗|不建议机洗|养护|反面|挂烫|熨烫|分开洗|固色|洗标|水洗标|缩水|掉色|褪色|起球|变形|起皱|褶皱|浮色)/u,
     reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
-    reason: '答复正面说明了面料护理特性、清洗方式或晾晒建议',
+    reason: '答复正面说明了面料护理特性或清洗方式',
   },
   {
     source: 'garment-spec',
@@ -562,7 +674,7 @@ const TOPIC_RULES: Array<{
 ];
 
 function assessSimpleTopic(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   if (/[\n；;？?]|以及|顺便|还有/u.test(question)) return undefined;
   for (const rule of TOPIC_RULES) {
     if (!rule.question.test(question) || rule.exclude?.test(question)) continue;
@@ -573,17 +685,26 @@ function assessSimpleTopic(input: ModelReceptionInput): ModelReceptionResult | u
         reason: '回复未正面解答买家问题', matchedPoints: [], buyerReply: '', evidence: [] };
     }
     const isWhereOrHow = /哪里|在哪|怎么(?:退|看|查|操作|付款|申请)|如何(?:查看|退|申请)/u.test(question);
+    const isWaterTemp = rule.source === 'fabric-behavior' && /水温|温度/u.test(question);
     const clauses = input.reply.split(/[，,。；;！!\n]/u).map((part) => part.trim()).filter((part) => !!part && !/[？?]/u.test(part));
     const evidence = clauses.filter((part) => {
       if (!rule.answer.test(part) || (rule.reject && rule.reject.test(part))) return false;
+      if (isWaterTemp && !/冷水|温水|常温|低温|热水|30|40|度|℃|水温|温度/u.test(part)) return false;
       if (isWhereOrHow && /^(?:亲|您好|你好|好的|[，,\s])*(?:可以|支持|有的|行|没问题)(?:的|哦|哈|呀|呢|啦)?$/u.test(part)) {
         return false;
       }
       return true;
     });
-    if (!evidence.length) return undefined;
+    if (!evidence.length) {
+      if (isWaterTemp) {
+        return { provider: 'local', decisionSource: rule.source, resolved: false,
+          reason: '回复未说明具体的洗涤水温要求', matchedPoints: [], buyerReply: '', evidence: [] };
+      }
+      return undefined;
+    }
     return { provider: 'local', decisionSource: rule.source, resolved: true,
-      reason: rule.reason, evidence: evidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
+      reason: isWaterTemp ? '答复说明了具体的洗涤水温要求' : rule.reason,
+      evidence: evidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
   }
   return undefined;
 }
@@ -593,6 +714,7 @@ export function assessLocalTrainingRules(input: ModelReceptionInput): ModelRecep
   if (input.goals.length) return assessGreetingOnly(input) ?? assessWaitOrPerfunctory(input);
   return assessGreetingOnly(input)
     ?? assessLocalWashGuidance(input)
+    ?? assessDryingMethod(input)
     ?? assessColorDifference(input)
     ?? assessMediaLocation(input)
     ?? assessMediaAvailable(input)

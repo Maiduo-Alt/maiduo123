@@ -514,3 +514,59 @@ test.each([
   expect(verdict).toMatchObject({ resolved: true, decisionSource });
   expect(mock).not.toHaveBeenCalled();
 });
+
+test.each([
+  ['清洗后应该怎么晾晒这件衣服呢？', '建议您可以使用温水浸泡下也是可以的哈', false, 'drying-method'],
+  ['清洗后应该怎么晾晒这件衣服呢？', '亲亲，建议清洗后在阴凉通风处平铺晾干，避免阳光暴晒哦。', true, 'drying-method'],
+  ['麻烦问一下，清洗这件衣服时，水温有什么要求呢？\n平时工作忙，想提前了解下好不好打理', '亲亲，建议用冷水或不超过30℃的水轻柔清洗哦。', true, 'fabric-behavior'],
+  ['麻烦问一下，清洗这件衣服时，水温有什么要求呢？', '建议在阴凉通风处平铺晾干哦', false, 'fabric-behavior'],
+  ['【商品链接】https://haohuo.jinritemai.com/views/product/item2?id=3407\n亲，这条裙子是现货吗，拍下后多久能发货', '亲 是现货的哦', false, 'shipping-logistics'],
+  ['【商品链接】https://haohuo.jinritemai.com/views/product/item2?id=3407\n亲，这条裙子是现货吗，拍下后多久能发货', '亲亲，是现货哦，下单后48小时内按排单顺序发出。', true, 'shipping-logistics'],
+  ['麻烦问一下，发出后大概多久能收到呢？', '您下单后联系我给您备注加急发出哦', false, 'shipping-logistics'],
+  ['发出后大概多久能收到呢？', '亲亲，发出后快递一般3～4天左右送达，具体以物流为准哦。', true, 'shipping-logistics'],
+  ['亲～在吗\n是聚酯纤维吗\n我皮肤比较敏感，穿贴身的比较在意面料', '亲亲，具体面料及比例以商品详情页和吊牌标注为准哦。', false, 'material-details'],
+  ['你好呀，请问含棉量多少', '亲亲，具体面料及比例以商品详情页和吊牌标注为准哦。', false, 'material-details'],
+  ['亲～在吗\n你好呀，请问实物和详情页图片色差大吗', '亲，您可以看一下，这个是我们家的实拍图，您也可以查看商品详情页的买家秀哦。', false, 'color-difference'],
+])('11/28 复测报告回归（AT20261130-2261）：%s -> %s', async (question, reply, resolved, decisionSource) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, history: [{ role: 'buyer', content: question }], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved, decisionSource });
+  expect(verdict.reason).not.toMatch(/机洗|2026年12月2日/u);
+  expect(mock).not.toHaveBeenCalled();
+});
+
+it('本地小模型返回与当前问题无关的洗护模板理由或编造日期时自动净化', async () => {
+  const washLeakMock = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      message: { content: JSON.stringify({ resolved: false, reason: '未标注机洗，建议使用自然晾晒或轻柔手洗，稍等为您处理。', evidence: [] }) },
+      done_reason: 'stop',
+    }),
+  });
+  const stitchVerdict = await evaluateWithModels(
+    { question: '麻烦问一下，走线整齐吗？', reply: '亲亲，可以对照商品详情页的缝线实拍图哦，如收到有开线可联系售后处理。', history: [], goals: [], judgmentVersion: 2 },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    washLeakMock as any,
+  );
+  expect(stitchVerdict.resolved).toBe(false);
+  expect(stitchVerdict.reason).not.toMatch(/机洗|晾晒|手洗/u);
+
+  const dateHallucinationMock = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      message: { content: JSON.stringify({ resolved: false, reason: '预计2026年12月2日发货，但未明确说明。', evidence: [] }) },
+      done_reason: 'stop',
+    }),
+  });
+  const dateVerdict = await evaluateWithModels(
+    { question: '走线整齐吗？', reply: '亲，我们品控很好的。', history: [], goals: [], judgmentVersion: 2 },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    dateHallucinationMock as any,
+  );
+  expect(dateVerdict.reason).not.toContain('2026年12月2日');
+});
+
