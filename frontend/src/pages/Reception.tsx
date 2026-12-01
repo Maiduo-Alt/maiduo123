@@ -234,8 +234,8 @@ export default function Reception() {
    * 直到用户手动点开会话，或新的买家进线时再恢复自动选中。
    */
   const suppressAutoSelectRef = useRef(false);
-  /** 训练结束后只自动跳转一次接待明细，避免轮询反复触发。 */
-  const finishNavigatedRef = useRef(false);
+  /** 记录已自动跳转过接待明细的 attemptId，既避免轮询反复触发，又避免跨轮次残留失效。 */
+  const finishNavigatedAttemptIdRef = useRef<number | null>(null);
   const [input, setInput] = useState('');
   const [phrases, setPhrases] = useState<any[]>([]);
   const [sending, setSending] = useState(false);
@@ -554,14 +554,32 @@ export default function Reception() {
     [selectSession, updateServerClock]
   );
 
-  // 客户 2026-10-14：模拟训练结束后（所有会话完结、系统自动结算）自动跳转接待明细页。
-  // 手动点「结束本次接待」时 finishAll 已先置位标记，这里不会再跳第二次。
+  const navigateToAttemptDetail = useCallback(
+    (targetAttemptId: number, showToast = false) => {
+      if (!targetAttemptId || finishNavigatedAttemptIdRef.current === targetAttemptId) return;
+      finishNavigatedAttemptIdRef.current = targetAttemptId;
+      if (showToast) message.success('本轮模拟接待已全部结束，正在打开明细结果');
+      navigate(`/records/${targetAttemptId}`, { replace: true });
+    },
+    [navigate]
+  );
+
+  // 一轮全部客户会话结束后（自动结算或最后一通会话完结），自动跳转到模拟接待明细并打开本轮明细结果。
   useEffect(() => {
-    if (attempt?.status === 'finished' && !finishNavigatedRef.current) {
-      finishNavigatedRef.current = true;
-      navigate(`/records/${attempt.id}`);
+    if (!attempt?.id) return;
+    if (attempt.status === 'finished') {
+      navigateToAttemptDetail(attempt.id, true);
+      return;
     }
-  }, [attempt, navigate]);
+    const allSessionsClosed =
+      serverSessions.length > 0 &&
+      serverSessions.every((s) => ['finished', 'transferred', 'aborted'].includes(s.state));
+    if (allSessionsClosed && finishNavigatedAttemptIdRef.current !== attempt.id) {
+      void api(`/receptions/${attempt.id}/finish`, { method: 'POST' })
+        .catch(() => null)
+        .finally(() => navigateToAttemptDetail(attempt.id, true));
+    }
+  }, [attempt, serverSessions, navigateToAttemptDetail]);
 
   useEffect(() => {
     api('/receptions/levels').then(setLevels);
@@ -595,9 +613,17 @@ export default function Reception() {
     seenBuyerSessionsRef.current.clear();
     closedSessionIdsRef.current.clear();
     activeRunningRef.current = false;
+    finishNavigatedAttemptIdRef.current = null;
     loadSnapshot(attemptIdFromUrl, false);
     const disconnect = connectRealtime((event, payload) => {
       if (event === 'timeout.warning') beep(true);
+      if (event === 'reception.finished') {
+        const finishedAttemptId = Number(payload?.attemptId || attemptIdFromUrl);
+        if (finishedAttemptId === attemptIdFromUrl) {
+          navigateToAttemptDetail(finishedAttemptId, true);
+          return;
+        }
+      }
       if (event === 'agent.message.ack' && payload?.backgroundJudgment && payload.isTimeout) {
         message.warning(`本条回复超过时限（${payload.responseSec} 秒），已记录一次超时`);
       }
@@ -705,7 +731,7 @@ export default function Reception() {
       disconnect();
       window.clearInterval(poll);
     };
-  }, [attemptIdFromUrl, loadSnapshot, beep, selectSession, updateServerClock]);
+  }, [attemptIdFromUrl, loadSnapshot, beep, selectSession, updateServerClock, navigateToAttemptDetail]);
 
   useEffect(() => {
     if (!attemptIdFromUrl) return;
@@ -738,7 +764,7 @@ export default function Reception() {
       lastClosedSessionRef.current = null;
       // 新一局恢复「自动选中第一个进线会话」的默认行为（上一局可能用 ESC 关过窗口）。
       suppressAutoSelectRef.current = false;
-      finishNavigatedRef.current = false;
+      finishNavigatedAttemptIdRef.current = null;
       message.success(`已开始 ${level} ${source === 'task' ? '任务训练' : '接待'}，请准备`);
     } catch (e) {
       message.error((e as Error).message);
@@ -788,8 +814,14 @@ export default function Reception() {
     if (!attempt || attempt.status !== 'running' || !activeSession || !isRunning(activeSession)) return;
     try {
       const closedId = activeSession.sessionId;
-      await api(`/receptions/${attempt.id}/sessions/${closedId}/finish`, { method: 'POST' });
+      const res = await api<{ attemptFinished?: boolean }>(`/receptions/${attempt.id}/sessions/${closedId}/finish`, {
+        method: 'POST',
+      });
       lastClosedSessionRef.current = closedId;
+      if (res?.attemptFinished) {
+        navigateToAttemptDetail(attempt.id, true);
+        return;
+      }
       if (activeIdRef.current === closedId) {
         activeRunningRef.current = false;
         suppressAutoSelectRef.current = true;
@@ -802,7 +834,7 @@ export default function Reception() {
     } catch (e) {
       message.error((e as Error).message);
     }
-  }, [attempt, activeSession, isRunning, loadSnapshot]);
+  }, [attempt, activeSession, isRunning, loadSnapshot, navigateToAttemptDetail]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -819,9 +851,8 @@ export default function Reception() {
     if (!attempt) return;
     try {
       await api(`/receptions/${attempt.id}/finish`, { method: 'POST' });
-      // 客户 2026-10-14：训练结束后自动跳到接待明细页查看会话明细与评分报告
-      finishNavigatedRef.current = true;
-      navigate(`/records/${attempt.id}`);
+      // 训练结束后自动跳到模拟接待明细并打开本轮明细结果
+      navigateToAttemptDetail(attempt.id, false);
     } catch (e) {
       message.error((e as Error).message);
     }
