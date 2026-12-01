@@ -2399,7 +2399,8 @@ export class ReceptionService implements OnModuleInit {
     this.scheduler.cancel(`next:${sessionId}`);
     this.scheduler.cancel(`close:${sessionId}`);
     await this.completeSession(sessionId, reason);
-    return { success: true, reason };
+    const attemptRow = await this.db.one<{ status: string }>(`SELECT status FROM attempts WHERE id = $1`, [attemptId]);
+    return { success: true, reason, attemptFinished: attemptRow?.status === 'finished' };
   }
 
   async finishAttempt(accountId: number, attemptId: number) {
