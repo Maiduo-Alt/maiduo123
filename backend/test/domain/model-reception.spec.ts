@@ -712,6 +712,51 @@ it('本地小模型复读 prompt 斜杠示例词（我帮您查一下/看看/处
   expect(verdict.reason).not.toContain('我帮您查一下/看看/处理一下');
 });
 
+test.each([
+  ['你好呀，请问如果收到后发现问题，售后怎么处理呢？', '尺码建议：S码适合85-98斤，M码适合98-112斤，L码适合112-128斤。', false, 'craft-aftersale'],
+  ['如果尺码不合适，可以换吗？', '尺码建议：S码适合85-98斤，M码适合98-112斤，L码适合112-128斤。', false, 'exchange-policy'],
+  ['那穿起来会不会闷或不舒服呢？', '亲，现货发售，下单后48小时内发货且全国包邮哦。', false, 'comfort-breathability'],
+  ['亲，含棉量多少\n想买个舒服耐穿一点的', '这款工艺日常非常耐穿不易开线，品质可以放心。', false, 'material-details'],
+  ['是聚酯纤维吗', '这款工艺非常耐穿，建议冷水轻柔手洗哦。', false, 'material-details'],
+  ['清洗这件衣服时有哪些需要注意的地方呢？', '直接机洗就行，很耐洗。', false, 'care-notice'],
+  ['平时清洗和打理有什么要注意的吗？', '建议冷水轻柔手洗或套洗衣袋机洗。', true, 'care-notice'],
+  ['你好呀，请问平时手洗和晾晒有什么要注意的吗？', '建议装入洗衣袋机洗，洗后平铺在阴凉通风处晾干，避免暴晒。', true, 'care-notice'],
+  ['那我这个身材应该怎么选尺码呢？', 'S码适合85-98斤，M码适合98-112斤，L码适合112-128斤，方便告诉我身高体重吗？', true, 'fit-sizing'],
+])('12/01 L1 报告回归（480/481/474）：%s', async (question, reply, resolved, decisionSource) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, history: [{ role: 'buyer', content: question }], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved, decisionSource });
+  expect(mock).not.toHaveBeenCalled();
+});
+
+it('本地小模型把商品服务标签脑补成客服已回复内容时，后置护栏强制拦截', async () => {
+  const mock = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      message: {
+        content: JSON.stringify({
+          resolved: true,
+          reason: '已回答，可执行的建议包括七天无理由退换货、运费险和48小时发货。',
+          evidence: [],
+        }),
+      },
+      done_reason: 'stop',
+    }),
+  });
+  const verdict = await evaluateWithModels(
+    { question: '走线整齐吗？', reply: 'S码适合85-98斤，M码适合98-112斤。', history: [], goals: [], judgmentVersion: 2 },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict.resolved).toBe(false);
+  expect(verdict.reason).toContain('不能以商品服务标签替代客服答复');
+});
+
+
 
 
 

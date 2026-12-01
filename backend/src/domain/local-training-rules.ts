@@ -234,6 +234,12 @@ function assessMaterialDetails(input: ModelReceptionInput): ModelReceptionResult
       return { provider: 'local', decisionSource: 'material-details', resolved: false,
         reason: '仅引导查看详情页或吊牌，未说明具体面料成分或资料缺失情况', matchedPoints: [], buyerReply: '', evidence: [] };
     }
+    if (!disclosure.length &&
+        !/棉|聚酯|涤纶|面料|材质|成分|纤维|羊毛|真丝|亚麻|氨纶|锦纶|混纺|标签|洗标|吊牌/u.test(reply) &&
+        /耐穿|开线|工艺|走线|现货|发货|包邮|尺码|码数|洗|手洗|机洗|晾晒/u.test(reply)) {
+      return { provider: 'local', decisionSource: 'material-details', resolved: false,
+        reason: '回复未说明买家询问的面料成分或含棉比例', matchedPoints: [], buyerReply: '', evidence: [] };
+    }
     return undefined;
   }
   return { provider: 'local', decisionSource: 'material-details', resolved: true,
@@ -404,15 +410,18 @@ function assessCraftAndAfterSale(input: ModelReceptionInput): ModelReceptionResu
   const afterSaleEvidence = clauses.filter((part) =>
     !/不确定|不清楚|不知道|核实|查一下|不能处理|不管/u.test(part) &&
     (/(?:订单|页面).{0,12}(?:申请|提交).{0,6}(?:售后|退换|退货|换货|退款)|(?:拍照|拍图|拍.{0,4}照片|发照片|提供照片).{0,14}(?:联系|发给|找)|(?:联系|找).{0,8}客服.{0,12}(?:处理|退换|退货|换货|补发|赔付)|(?:支持|可以).{0,8}(?:退换|退货|换货|补发)/u.test(part)));
-  if (!afterSaleEvidence.length) return undefined;
+  if (!afterSaleEvidence.length) {
+    return { provider: 'local', decisionSource: 'craft-aftersale', resolved: false,
+      reason: '回复未说明具体的售后处理方式', matchedPoints: [], buyerReply: '', evidence: [] };
+  }
   return { provider: 'local', decisionSource: 'craft-aftersale', resolved: true,
     reason: '答复说明了具体的售后处理方式', evidence: afterSaleEvidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
 }
 
 function assessCareAndMaterialNotice(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const isNoticeQuestion = /注意(?:事项|的地方|什么|的)|要注意|需要注意/u.test(question);
-  const isMaterialOrCare = /面料|材质|成分|含棉|聚酯|涤纶|纤维|洗|打理|保养|穿着/u.test(question);
+  const isMaterialOrCare = /面料|材质|成分|含棉|聚酯|涤纶|纤维|洗|打理|保养|穿着|晾晒/u.test(question);
   if (!isNoticeQuestion || !isMaterialOrCare ||
       /[\n；;？?]|发货|物流|尺码|换货|退货|色差/u.test(question)) return undefined;
 
@@ -426,10 +435,12 @@ function assessCareAndMaterialNotice(input: ModelReceptionInput): ModelReception
   }
 
   const clauses = input.reply.split(/[，,。；;！!\n]/u).map((part) => part.trim()).filter((part) => !!part && !/[？?]/u.test(part));
-  // Guardrail: when wash info is missing, do not approve unconfirmed machine-wash recommendations.
+  // 与 local-wash-guidance 口径统一：无洗涤说明时，拦截无保护措施的「直接机洗」；
+  // 明确给出冷水/轻柔/套洗衣袋等保护措施的洗护建议正常放行。
   if (!hasWashInformation(input)) {
     const unsafeMachineWash = clauses.find((part) => /机洗/u.test(part) &&
-      /直接|建议|可以|允许|就能|一定能/u.test(part) &&
+      /直接|一定能|就能/u.test(part) &&
+      !/洗衣袋|轻柔|手洗|冷水|温水|翻面/u.test(part) &&
       !/(?:不要|不能|不可|避免|不建议|不推荐|不支持|不适合).{0,8}机洗|洗标(?:明确)?允许.{0,8}才|未标注|没(?:有)?标注/u.test(part));
     if (unsafeMachineWash) {
       return { provider: 'local', decisionSource: 'care-notice', resolved: false,
@@ -437,7 +448,7 @@ function assessCareAndMaterialNotice(input: ModelReceptionInput): ModelReception
     }
   }
 
-  const careAdvice = /洗标|水洗标|成分标|吊牌|手洗|轻柔|冷水|温水|30度|深浅色分开|分开洗|避免暴晒|不要暴晒|阴干|阴凉|通风|平铺|悬挂|中性洗涤|柔顺剂|漂白|烘干|低温熨烫|熨烫|缩水|起球|变形|掉色|褪色|勾丝|透气|摩擦|浸泡/u;
+  const careAdvice = /洗标|水洗标|成分标|吊牌|手洗|轻柔|冷水|温水|30度|深浅色分开|分开洗|避免暴晒|不要暴晒|阴干|阴凉|通风|平铺|悬挂|中性洗涤|柔顺剂|漂白|烘干|低温熨烫|熨烫|缩水|起球|变形|掉色|褪色|勾丝|透气|摩擦|浸泡|洗衣袋/u;
   const evidence = clauses.filter((part) => careAdvice.test(part) && !/不确定|不清楚|不知道|核实|查一下|待确认/u.test(part));
   if (!evidence.length) return undefined;
   return { provider: 'local', decisionSource: 'care-notice', resolved: true,
@@ -448,7 +459,7 @@ function assessDryingMethod(input: ModelReceptionInput): ModelReceptionResult | 
   const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const isDryingQuestion = replyIntent(question) === 'drying-method' || /晾晒|晾干|晒干|暴晒|阴干/u.test(question);
   if (!isDryingQuestion ||
-      /[\n；;？?]|以及|顺便|还有|水温|机洗|干洗|含棉|聚酯|色差|尺码|发货|退换/u.test(question)) {
+      /[\n；;？?]|以及|顺便|还有|水温|机洗|手洗|干洗|注意事项|要注意|需要注意|含棉|聚酯|色差|尺码|发货|退换/u.test(question)) {
     return undefined;
   }
   if (isPerfunctory({ question, keyPoints: [], reply: input.reply, buyerText: input.question }) ||
@@ -531,12 +542,11 @@ function assessShippingDeliveryLogistics(input: ModelReceptionInput): ModelRecep
 }
 
 function assessExchangePolicy(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   if (replyIntent(question) !== 'exchange' ||
       /[\n；;？?]|以及|顺便|还有|发货|物流|色差|面料|材质|洗|干洗|买家秀|视频/u.test(question)) return undefined;
 
   const result = assessAutomaticReply({ question, buyerText: input.question, keyPoints: [], reply: input.reply }, 2);
-  if (!result.pass && result.status !== 'pending' && result.signal !== 'perfunctory') return undefined;
   return {
     provider: 'local', decisionSource: 'exchange-policy', resolved: result.pass,
     reason: result.reason || (result.pass ? '答复明确说明了换货/换码政策' : '未明确说明是否支持换货'),
@@ -595,7 +605,7 @@ function assessFitAndSizing(input: ModelReceptionInput): ModelReceptionResult | 
   }
   const sizingEvidence = clauses.filter((part) =>
     (/(?:腰围|臀围|胸围|尺码表|码表|平时穿|偏宽松|偏修身|大一码|小一码)/u.test(part) && /(?:对照|参考|测量|量|选|建议|推荐|合身|宽松)/u.test(part) ||
-      /(?:建议|推荐|参考|穿|选|拍).{0,10}(?:[SMLX]{1,4}|\d{2,3})\s*码|(?:[SMLX]{1,4}|\d{2,3})\s*码(?:比较|更)?(?:合适|适合|可以|正好|刚好|就行|就好)/iu.test(part)) &&
+      /(?:建议|推荐|参考|穿|选|拍).{0,10}(?:[SMLX]{1,4}|\d{2,3})\s*码|(?:[SMLX]{1,4}|\d{2,3})\s*码(?:比较|更)?(?:合适|适合|可以|正好|刚好|就行|就好|建议|推荐)/iu.test(part)) &&
     !/不确定|不清楚|不知道|核实|查一下|不适合|不合适|不建议/u.test(part));
   if (!sizingEvidence.length) return undefined;
   return { provider: 'local', decisionSource: 'fit-sizing', resolved: true,
@@ -603,10 +613,10 @@ function assessFitAndSizing(input: ModelReceptionInput): ModelReceptionResult | 
 }
 
 function assessComfortAndBreathability(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const isComfortQuestion = /(?:穿起来|上身|穿着|面料|材质).{0,10}(?:闷|不舒服|舒服|舒适|透气|扎人|刺痒|亲肤)|(?:会不会|会|容易).{0,6}(?:闷|不舒服|扎人|刺痒)|透气(?:吗|呢|不透气)/u.test(question);
   if (!isComfortQuestion ||
-      /[\n；;？?]|含棉|聚酯|涤纶|洗|干洗|发货|物流|尺码|换货|退货|色差/u.test(question)) return undefined;
+      /[\n；;？?]|含.{0,4}棉|聚酯|涤纶|洗|干洗|发货|物流|尺码|换货|退货|色差/u.test(question)) return undefined;
 
   if (isPerfunctory({ question, keyPoints: [], reply: input.reply, buyerText: input.question }) ||
       isPendingVerification(input.reply)) {
@@ -617,7 +627,10 @@ function assessComfortAndBreathability(input: ModelReceptionInput): ModelRecepti
   const comfortAdvice = /(?:不会闷|不闷|不会不舒服|不扎|不刺|透气|清爽|亲肤|舒适|舒服|柔软|柔和|轻薄|吸汗|吸湿|贴身|手感.{0,4}(?:软|柔|顺滑|好))/u;
   const evidence = clauses.filter((part) => comfortAdvice.test(part) &&
     !/不确定|不清楚|不知道|核实|查一下|待确认|不透气|很闷|不舒服|扎人/u.test(part));
-  if (!evidence.length) return undefined;
+  if (!evidence.length) {
+    return { provider: 'local', decisionSource: 'comfort-breathability', resolved: false,
+      reason: '回复未说明穿着透气性或舒适度', matchedPoints: [], buyerReply: '', evidence: [] };
+  }
   return { provider: 'local', decisionSource: 'comfort-breathability', resolved: true,
     reason: '答复说明了面料透气性与穿着舒适度', evidence: evidence.slice(0, 2), matchedPoints: [], buyerReply: '' };
 }

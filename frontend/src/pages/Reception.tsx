@@ -226,6 +226,7 @@ export default function Reception() {
   const closedSessionIdsRef = useRef(new Set<number>());
   const activeRunningRef = useRef(false);
   const inputRef = useRef('');
+  const draftsBySessionRef = useRef<Record<number, string>>({});
   const replyInputRef = useRef<any>(null);
   const autoFocusSessionRef = useRef<number | null>(null);
   /**
@@ -239,6 +240,8 @@ export default function Reception() {
   const [input, setInput] = useState('');
   const [phrases, setPhrases] = useState<any[]>([]);
   const [sending, setSending] = useState(false);
+  const [finishingSession, setFinishingSession] = useState(false);
+  const [finishingAll, setFinishingAll] = useState(false);
   /** 业务动作请求进行中（订单卡片上的催付/改价等，避免连点重复记录） */
   const [actionPending, setActionPending] = useState(false);
   /**
@@ -414,11 +417,20 @@ export default function Reception() {
     ].filter((group) => group.items.length);
   }, [visibleSessions, queueSort, queueGrouped, isRunning, isPending, isOpen]);
 
-  /** 选中会话时清掉未读红点（方案 3.1.5）。 */
+  /** 选中会话时清掉未读红点（方案 3.1.5），并按 sessionId 隔离保存/恢复输入框草稿。 */
   const selectSession = useCallback((sessionId: number) => {
+    const prevId = activeIdRef.current;
+    if (prevId !== null && prevId !== sessionId) {
+      draftsBySessionRef.current[prevId] = inputRef.current;
+    }
     suppressAutoSelectRef.current = false;
     activeIdRef.current = sessionId;
     setActiveId(sessionId);
+    if (prevId !== sessionId) {
+      const nextDraft = draftsBySessionRef.current[sessionId] || '';
+      inputRef.current = nextDraft;
+      setInput(nextDraft);
+    }
     setUnread((prev) => {
       if (!prev.has(sessionId)) return prev;
       const next = new Set(prev);
@@ -764,6 +776,9 @@ export default function Reception() {
       lastClosedSessionRef.current = null;
       // 新一局恢复「自动选中第一个进线会话」的默认行为（上一局可能用 ESC 关过窗口）。
       suppressAutoSelectRef.current = false;
+      draftsBySessionRef.current = {};
+      inputRef.current = '';
+      setInput('');
       finishNavigatedAttemptIdRef.current = null;
       message.success(`已开始 ${level} ${source === 'task' ? '任务训练' : '接待'}，请准备`);
     } catch (e) {
@@ -772,7 +787,7 @@ export default function Reception() {
   };
 
   const send = async () => {
-    if (!attempt || !activeSession || !input.trim() || sending) return;
+    if (!attempt || !activeSession || !isRunning(activeSession) || !input.trim() || sending) return;
     const draft = input;
     const sessionId = activeSession.sessionId;
     setSending(true);
@@ -781,6 +796,7 @@ export default function Reception() {
         method: 'POST',
         body: { content: draft.trim(), backgroundJudgment: true },
       });
+      delete draftsBySessionRef.current[sessionId];
       if (activeIdRef.current === sessionId) {
         setInput((value) => {
           if (value === draft) {
@@ -800,7 +816,7 @@ export default function Reception() {
   };
 
   const transfer = async () => {
-    if (!attempt || !activeSession) return;
+    if (!attempt || !activeSession || !isRunning(activeSession)) return;
     try {
       await api(`/receptions/${attempt.id}/sessions/${activeSession.sessionId}/transfer`, { method: 'POST' });
       message.success('已转交该会话');
@@ -811,13 +827,15 @@ export default function Reception() {
   };
 
   const finishSession = useCallback(async () => {
-    if (!attempt || attempt.status !== 'running' || !activeSession || !isRunning(activeSession)) return;
+    if (!attempt || attempt.status !== 'running' || !activeSession || !isRunning(activeSession) || finishingSession) return;
+    setFinishingSession(true);
     try {
       const closedId = activeSession.sessionId;
       const res = await api<{ attemptFinished?: boolean }>(`/receptions/${attempt.id}/sessions/${closedId}/finish`, {
         method: 'POST',
       });
       lastClosedSessionRef.current = closedId;
+      delete draftsBySessionRef.current[closedId];
       if (res?.attemptFinished) {
         navigateToAttemptDetail(attempt.id, true);
         return;
@@ -833,8 +851,10 @@ export default function Reception() {
       await loadSnapshot(attempt.id);
     } catch (e) {
       message.error((e as Error).message);
+    } finally {
+      setFinishingSession(false);
     }
-  }, [attempt, activeSession, isRunning, loadSnapshot, navigateToAttemptDetail]);
+  }, [attempt, activeSession, isRunning, finishingSession, loadSnapshot, navigateToAttemptDetail]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -848,13 +868,16 @@ export default function Reception() {
   }, [attempt, activeSession, isRunning, finishSession, specOpen, previewOpen, remarkOpen]);
 
   const finishAll = async () => {
-    if (!attempt) return;
+    if (!attempt || finishingAll) return;
+    setFinishingAll(true);
     try {
       await api(`/receptions/${attempt.id}/finish`, { method: 'POST' });
       // 训练结束后自动跳到模拟接待明细并打开本轮明细结果
       navigateToAttemptDetail(attempt.id, false);
     } catch (e) {
       message.error((e as Error).message);
+    } finally {
+      setFinishingAll(false);
     }
   };
 
@@ -1256,7 +1279,7 @@ export default function Reception() {
             任务 <b>{attempt?.task?.name || (attempt?.source === 'task' ? '任务训练' : '模拟训练')}</b>
           </span>
           <span className="titlebar-no">{attempt?.attemptNo}</span>
-          <Button danger size="small" disabled={!running} onClick={finishAll}>
+          <Button danger size="small" loading={finishingAll} disabled={!running} onClick={finishAll}>
             结束本次接待
           </Button>
         </div>
@@ -1421,7 +1444,7 @@ export default function Reception() {
           ))}
         </div>
         <div className="reception-left-footer">
-          <Button block disabled={!running || !activeSession || !isRunning(activeSession)} onClick={finishSession}>
+          <Button block loading={finishingSession} disabled={!running || !activeSession || !isRunning(activeSession)} onClick={finishSession}>
             关闭当前会话（Esc）
           </Button>
         </div>
@@ -1790,20 +1813,33 @@ export default function Reception() {
               </Tooltip>
               <span className="reception-toolbar-divider" />
               <Tooltip title="转交主管（该问题需主管介入时使用）">
-                <Button type="text" size="small" icon={<SwapOutlined />} disabled={!running} onClick={transfer} />
+                <Button type="text" size="small" icon={<SwapOutlined />} disabled={!running || !activeSession || !isRunning(activeSession)} onClick={transfer} />
               </Tooltip>
               <Tooltip title="结束当前会话">
-                <Button type="text" size="small" icon={<CloseOutlined />} disabled={!running} onClick={finishSession} />
+                <Button type="text" size="small" icon={<CloseOutlined />} loading={finishingSession} disabled={!running || !activeSession || !isRunning(activeSession)} onClick={finishSession} />
               </Tooltip>
             </div>
           </div>
           <Input.TextArea
             ref={replyInputRef}
             value={input}
-            onChange={(e) => { inputRef.current = e.target.value; setInput(e.target.value); }}
-            placeholder="请输入回复内容…"
+            onChange={(e) => {
+              const val = e.target.value;
+              inputRef.current = val;
+              if (activeIdRef.current !== null) draftsBySessionRef.current[activeIdRef.current] = val;
+              setInput(val);
+            }}
+            placeholder={
+              !activeSession
+                ? '请先选择正在接待的买家会话'
+                : isPending(activeSession)
+                  ? '该买家尚在排队待接入，接入后即可回复…'
+                  : !isRunning(activeSession)
+                    ? '该会话已结束，无法继续发送'
+                    : '请输入回复内容…'
+            }
             autoSize={{ minRows: 2, maxRows: 5 }}
-            disabled={!running || !activeSession}
+            disabled={!running || !activeSession || !isRunning(activeSession)}
             onPressEnter={(e) => {
               if (!e.ctrlKey && !e.shiftKey) {
                 e.preventDefault();
@@ -1820,7 +1856,7 @@ export default function Reception() {
             <span className="reception-input-count">
               {input.length}/{systemParams?.messageMaxLength ?? 800}
             </span>
-            <Button type="primary" icon={<SendOutlined />} loading={sending} onClick={send} disabled={!running || !activeSession}>
+            <Button type="primary" icon={<SendOutlined />} loading={sending} onClick={send} disabled={!running || !activeSession || !isRunning(activeSession)}>
               发送
             </Button>
           </div>

@@ -57,7 +57,7 @@ const METRIC_BEFORE_ASK_RE = new RegExp(
   `(?:${BODY_METRIC_RE}).{0,16}(?:发一下|发我|给我发|发给我|发下|报一下|报下|说一下|说下|告诉|提供|告知|多少|多大|几斤|几厘米|发过来)`,
   'u',
 );
-const CONCRETE_SIZE_RECOMMENDATION_RE = /(?:推荐|建议|参考|穿|选|拍)\s*(?:[SMLX]{1,4}|\d{2,3})\s*码|(?:[SMLX]{1,4}|\d{2,3})\s*码(?:比较|更)?(?:合适|适合|可以|正好|刚好|就行|就好)/iu;
+const CONCRETE_SIZE_RECOMMENDATION_RE = /(?:推荐|建议|参考|穿|选|拍)\s*(?:[SMLX]{1,4}|\d{2,3})\s*码|(?:[SMLX]{1,4}|\d{2,3})\s*码(?:比较|更)?(?:合适|适合|可以|正好|刚好|就行|就好|建议|推荐)/iu;
 
 /** 识别客服是否在主动索要买家的身高/体重/围度数据（尚未给出具体尺码）。 */
 export function isAskingForBuyerMeasurements(reply: string): boolean {
