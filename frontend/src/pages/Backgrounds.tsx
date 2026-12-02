@@ -1,22 +1,38 @@
 import { useEffect, useState } from 'react';
 import {
+  Alert,
   Button,
-  Card,
+  Dropdown,
   Form,
   Input,
   Modal,
   Popconfirm,
+  Radio,
+  Segmented,
   Select,
   Space,
   Table,
-  Tabs,
   Tag,
   Typography,
   Upload,
   message,
 } from 'antd';
-import { PlusOutlined } from '@ant-design/icons';
+import {
+  ArrowDownOutlined,
+  ArrowUpOutlined,
+  DeleteOutlined,
+  DownloadOutlined,
+  PlusOutlined,
+  UploadOutlined,
+  WarningOutlined,
+} from '@ant-design/icons';
 import { api, uploadImage } from '../api/client';
+import { downloadTextFile } from '../utils/scriptCodec';
+
+interface QaRoundDraft {
+  question: string;
+  keyPoints: string[];
+}
 
 export default function Backgrounds() {
   const [tab, setTab] = useState('bg');
@@ -27,6 +43,20 @@ export default function Backgrounds() {
   const [loading, setLoading] = useState(false);
   const [bgModal, setBgModal] = useState<{ open: boolean; record?: any }>({ open: false });
   const [qaModal, setQaModal] = useState<{ open: boolean; record?: any }>({ open: false });
+  /** 问题库结构化问答卡编辑模式（cards 问答卡 / text 分号速录） */
+  const [qaEditMode, setQaEditMode] = useState<'cards' | 'text'>('cards');
+  const [qaRounds, setQaRounds] = useState<QaRoundDraft[]>([
+    { question: '', keyPoints: [] },
+    { question: '', keyPoints: [] },
+    { question: '', keyPoints: [] },
+  ]);
+  /** 问题库批量导入（CSV / JSON）弹窗状态 */
+  const [qaImportOpen, setQaImportOpen] = useState(false);
+  const [qaImportFormat, setQaImportFormat] = useState<'csv' | 'json'>('csv');
+  const [qaImportMode, setQaImportMode] = useState<'skip' | 'overwrite'>('skip');
+  const [qaImportText, setQaImportText] = useState('');
+  const [qaImporting, setQaImporting] = useState(false);
+
   const [keyword, setKeyword] = useState('');
   const [creatorId, setCreatorId] = useState<number | null>(null);
   const [activeCategory, setActiveCategory] = useState('');
@@ -173,15 +203,68 @@ export default function Backgrounds() {
     }
   };
 
+  const openQaEditor = (record?: any) => {
+    setQaModal({ open: true, record });
+    setQaEditMode('cards');
+    qaForm.resetFields();
+    if (record) {
+      const qList: string[] = Array.isArray(record.questionList) && record.questionList.length
+        ? record.questionList
+        : String(record.question || '').split(/[；;]/u).map((s) => s.trim()).filter(Boolean);
+      const kpList: string[][] = Array.isArray(record.keyPoints) ? record.keyPoints : [];
+      const builtRounds: QaRoundDraft[] = qList.map((q, idx) => ({
+        question: q,
+        keyPoints: Array.isArray(kpList[idx]) ? kpList[idx].filter((k) => k && k !== '有效回应') : [],
+      }));
+      setQaRounds(builtRounds.length ? builtRounds : [{ question: '', keyPoints: [] }]);
+      qaForm.setFieldsValue({
+        templateName: record.templateName,
+        question: qList.join('；'),
+        acceptedAnswer: record.acceptedAnswer,
+        imageUrl: record.imageUrl || '',
+        stage: record.stage || 'presale',
+        category: record.category || '女装专项',
+        dims: record.dims || {},
+        redLines: record.dims?.['红线雷区'] || '',
+      });
+    } else {
+      setQaRounds([
+        { question: '', keyPoints: [] },
+        { question: '', keyPoints: [] },
+        { question: '', keyPoints: [] },
+      ]);
+      qaForm.setFieldsValue({
+        stage: 'presale',
+        category: activeCategory || '女装专项',
+        redLines: '',
+      });
+    }
+  };
+
+  const switchQaEditMode = (nextMode: 'cards' | 'text') => {
+    if (nextMode === qaEditMode) return;
+    if (nextMode === 'text') {
+      const text = qaRounds.map((r) => r.question.trim()).filter(Boolean).join('；');
+      qaForm.setFieldValue('question', text);
+    } else {
+      const rawText = String(qaForm.getFieldValue('question') || '');
+      const list = rawText.split(/[；;\n]/u).map((s) => s.trim()).filter(Boolean);
+      const merged: QaRoundDraft[] = list.map((q, idx) => ({
+        question: q,
+        keyPoints: qaRounds[idx]?.keyPoints || [],
+      }));
+      setQaRounds(merged.length ? merged : [{ question: '', keyPoints: [] }]);
+    }
+    setQaEditMode(nextMode);
+  };
+
   const openCreate = () => {
     if (tab === 'bg') {
       setBgModal({ open: true });
       bgForm.resetFields();
-      bgForm.setFieldsValue({ category: activeCategory || '通用' });
+      bgForm.setFieldsValue({ category: activeCategory || '女装专项' });
     } else {
-      setQaModal({ open: true });
-      qaForm.resetFields();
-      qaForm.setFieldsValue({ stage: 'presale', category: activeCategory || '通用' });
+      openQaEditor(undefined);
     }
   };
 
@@ -207,21 +290,92 @@ export default function Backgrounds() {
   };
 
   const saveContent = async () => {
-    const values = await qaForm.validateFields();
+    const fields = qaEditMode === 'text' ? undefined : ['templateName', 'stage', 'category'];
+    const values = await qaForm.validateFields(fields);
+    const allValues = qaForm.getFieldsValue(true);
+
+    let questionList: string[];
+    let keyPoints: string[][];
+    if (qaEditMode === 'cards') {
+      const validRounds = qaRounds.filter((r) => r.question.trim());
+      if (!validRounds.length) {
+        message.warning('请至少填写 1 轮买家咨询问题');
+        return;
+      }
+      questionList = validRounds.map((r) => r.question.trim());
+      keyPoints = validRounds.map((r) => (r.keyPoints.length ? r.keyPoints : ['有效回应']));
+    } else {
+      questionList = String(values.question || '').split(/[；;\n]/u).map((s) => s.trim()).filter(Boolean);
+      if (!questionList.length) {
+        message.warning('请输入买家咨询问题');
+        return;
+      }
+      keyPoints = questionList.map((_, idx) => (qaRounds[idx]?.keyPoints?.length ? qaRounds[idx].keyPoints : ['有效回应']));
+    }
+
     const body = {
-      templateName: values.templateName,
-      question: values.question,
-      acceptedAnswer: values.acceptedAnswer,
-      imageUrl: values.imageUrl || '',
-      stage: values.stage,
-      category: values.category,
-      dims: values.dims || {},
+      templateName: allValues.templateName,
+      question: questionList.join('；'),
+      questionList,
+      keyPoints,
+      acceptedAnswer: allValues.acceptedAnswer || '',
+      imageUrl: allValues.imageUrl || '',
+      stage: allValues.stage || 'presale',
+      category: allValues.category || '通用',
+      dims: allValues.dims || {},
+      redLines: allValues.redLines || '',
     };
     if (qaModal.record) await api(`/contents/${qaModal.record.id}`, { method: 'PUT', body });
     else await api('/contents', { method: 'POST', body });
-    message.success('已保存');
+    message.success('问题库条目已保存');
     setQaModal({ open: false });
     load();
+  };
+
+  const exportQas = async (format: 'csv' | 'json') => {
+    try {
+      const res = await api<any>('/contents/export', {
+        query: {
+          format,
+          category: selectedIds.length ? undefined : (activeCategory || undefined),
+          keyword: selectedIds.length ? undefined : (keyword || undefined),
+          ids: selectedIds.length ? selectedIds.join(',') : undefined,
+        },
+      });
+      downloadTextFile(
+        res.filename,
+        res.content,
+        format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
+      );
+      message.success(`已导出 ${res.count} 条问题库（${format.toUpperCase()}）`);
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  };
+
+  const submitQaImport = async () => {
+    if (!qaImportText.trim()) {
+      message.warning('请先粘贴或上传 CSV / JSON 问题库内容');
+      return;
+    }
+    setQaImporting(true);
+    try {
+      const res = await api<any>('/contents/batch-import', {
+        method: 'POST',
+        body: { format: qaImportFormat, content: qaImportText, mode: qaImportMode },
+      });
+      message.success(`导入完成：新增 ${res.created} 条，更新 ${res.updated} 条，跳过 ${res.skipped} 条`);
+      if (res.errors?.length) {
+        message.warning(`部分行解析有提示：${res.errors[0]}`);
+      }
+      setQaImportOpen(false);
+      setQaImportText('');
+      load();
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setQaImporting(false);
+    }
   };
 
   const remove = async (type: 'bg' | 'qa', ids: number[]) => {
@@ -318,6 +472,33 @@ export default function Backgrounds() {
             <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
               {tab === 'bg' ? '新建咨询背景' : '新建咨询内容'}
             </Button>
+            {tab === 'qa' && (
+              <>
+                <Button
+                  icon={<UploadOutlined />}
+                  onClick={() => {
+                    setQaImportOpen(true);
+                    setQaImportFormat('csv');
+                    setQaImportMode('skip');
+                  }}
+                >
+                  批量导入 (CSV/JSON)
+                </Button>
+                <Dropdown
+                  menu={{
+                    items: [
+                      { key: 'csv', label: '导出 CSV (Excel 可直接编辑)' },
+                      { key: 'json', label: '导出 JSON 结构化题库' },
+                    ],
+                    onClick: ({ key }) => exportQas(key as 'csv' | 'json'),
+                  }}
+                >
+                  <Button icon={<DownloadOutlined />}>
+                    导出问题库{selectedIds.length ? `（已选 ${selectedIds.length}）` : ''}
+                  </Button>
+                </Dropdown>
+              </>
+            )}
             <Button danger disabled={!selectedIds.length} onClick={batchRemove}>
               批量删除{tab === 'bg' ? '咨询背景' : '咨询内容'}
             </Button>
@@ -388,22 +569,68 @@ export default function Backgrounds() {
                 {
                   title: '模板名称',
                   dataIndex: 'templateName',
-                  width: 230,
-                  render: (v, row: any) => (
-                    <Space size={4} wrap>
-                      <span style={{ fontWeight: 500 }}>{v}</span>
-                      {row.builtin ? <Tag color="blue">官</Tag> : null}
-                      <Tag color={row.stage === 'aftersale' ? 'orange' : 'green'}>
-                        {row.stage === 'aftersale' ? '售后' : '售前'}
-                      </Tag>
-                    </Space>
-                  ),
+                  width: 240,
+                  render: (v, row: any) => {
+                    const roundCount = Array.isArray(row.questionList) && row.questionList.length
+                      ? row.questionList.length
+                      : String(row.question || '').split(/[；;]/u).filter((s) => s.trim()).length;
+                    return (
+                      <div>
+                        <div style={{ fontWeight: 500, marginBottom: 4 }}>{v}</div>
+                        <Space size={4} wrap>
+                          {row.builtin ? <Tag color="blue" style={{ marginRight: 0 }}>官</Tag> : null}
+                          <Tag color={row.stage === 'aftersale' ? 'orange' : 'green'} style={{ marginRight: 0 }}>
+                            {row.stage === 'aftersale' ? '售后' : '售前'}
+                          </Tag>
+                          <Tag style={{ marginRight: 0 }}>{roundCount} 轮</Tag>
+                        </Space>
+                      </div>
+                    );
+                  },
                 },
-                { title: '买家咨询问题', dataIndex: 'question', ellipsis: true },
+                {
+                  title: '买家咨询问题与考核要点',
+                  dataIndex: 'question',
+                  render: (v, row: any) => {
+                    const flatPoints = Array.from(
+                      new Set(
+                        (Array.isArray(row.keyPoints) ? row.keyPoints : [])
+                          .flat()
+                          .map((k: any) => String(k || '').trim())
+                          .filter((k: string) => k && k !== '有效回应'),
+                      ),
+                    ) as string[];
+                    const redLine = row.dims?.['红线雷区'];
+                    return (
+                      <div>
+                        <Typography.Paragraph ellipsis={{ rows: 2 }} style={{ marginBottom: 4, fontSize: 13 }}>
+                          {v}
+                        </Typography.Paragraph>
+                        <Space size={4} wrap>
+                          {flatPoints.slice(0, 6).map((kp) => (
+                            <Tag key={kp} color="geekblue" style={{ fontSize: 11, marginRight: 0 }}>
+                              {kp}
+                            </Tag>
+                          ))}
+                          {flatPoints.length > 6 ? (
+                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                              +{flatPoints.length - 6}
+                            </Typography.Text>
+                          ) : null}
+                          {redLine ? (
+                            <Tag color="red" icon={<WarningOutlined />} style={{ fontSize: 11, marginRight: 0 }}>
+                              红线：{redLine}
+                            </Tag>
+                          ) : null}
+                        </Space>
+                      </div>
+                    );
+                  },
+                },
                 {
                   title: '图片',
                   dataIndex: 'imageUrl',
-                  width: 80,
+                  width: 72,
                   render: (v) =>
                     v ? (
                       <img src={v} alt="" style={{ width: 40, height: 40, borderRadius: 4, objectFit: 'cover' }} />
@@ -411,43 +638,29 @@ export default function Backgrounds() {
                       '-'
                     ),
                 },
-                { title: '买家接受方案', dataIndex: 'acceptedAnswer', ellipsis: true, render: (v) => v || '-' },
-                { title: '创建人', dataIndex: 'createdByName', width: 110, render: (v) => v || '系统' },
+                { title: '买家接受方案', dataIndex: 'acceptedAnswer', width: 200, ellipsis: true, render: (v) => v || '-' },
+                { title: '创建人', dataIndex: 'createdByName', width: 100, render: (v) => v || '系统' },
                 {
                   title: '最后修改时间',
                   dataIndex: 'updatedAt',
-                  width: 180,
+                  width: 170,
                   render: (v) => new Date(v).toLocaleString('zh-CN'),
                 },
-                    {
-                      title: '操作',
-                      width: 140,
-                      render: (_, row: any) => (
-                        <Space>
-                          <Button
-                            type="link"
-                            onClick={() => {
-                              setQaModal({ open: true, record: row });
-                              qaForm.setFieldsValue({
-                                templateName: row.templateName,
-                                question: row.question,
-                                acceptedAnswer: row.acceptedAnswer,
-                                imageUrl: row.imageUrl || '',
-                                stage: row.stage,
-                                category: row.category,
-                                dims: row.dims || {},
-                              });
-                            }}
-                          >
-                            编辑
-                          </Button>
-                          <Popconfirm title="确认删除该咨询内容？" onConfirm={() => remove('qa', [row.id])}>
-                            <Button type="link" danger>
-                              删除
-                            </Button>
-                          </Popconfirm>
-                        </Space>
-                      ),
+                {
+                  title: '操作',
+                  width: 130,
+                  render: (_, row: any) => (
+                    <Space size={4}>
+                      <Button type="link" size="small" onClick={() => openQaEditor(row)}>
+                        编辑
+                      </Button>
+                      <Popconfirm title="确认删除该咨询内容？" onConfirm={() => remove('qa', [row.id])}>
+                        <Button type="link" size="small" danger>
+                          删除
+                        </Button>
+                      </Popconfirm>
+                    </Space>
+                  ),
                 },
               ]}
             />
@@ -495,26 +708,136 @@ export default function Backgrounds() {
 
       <Modal
         open={qaModal.open}
-        title={qaModal.record ? '编辑买家咨询内容' : '新建买家咨询内容'}
+        title={qaModal.record ? '编辑买家咨询内容（结构化题库）' : '新建买家咨询内容（结构化题库）'}
         onCancel={() => setQaModal({ open: false })}
         onOk={saveContent}
-        width={640}
+        okText="保存条目"
+        width={760}
         destroyOnClose
       >
         <Form form={qaForm} layout="vertical">
           <Form.Item name="templateName" label="模板名称" rules={[{ required: true, message: '请输入模板名称' }]}>
-            <Input placeholder="例如：咨询赠品发货安排" />
+            <Input placeholder="例如：女装咨询-梨形身材连衣裙选码与遮胯" />
           </Form.Item>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+            <Typography.Text strong style={{ fontSize: 13 }}>
+              多轮提问与每轮考核要点（建议 3～8 轮）
+            </Typography.Text>
+            <Segmented
+              size="small"
+              value={qaEditMode}
+              onChange={(v) => switchQaEditMode(v as 'cards' | 'text')}
+              options={[
+                { value: 'cards', label: '结构化问答卡（推荐）' },
+                { value: 'text', label: '分号文本速录' },
+              ]}
+            />
+          </div>
+
+          {qaEditMode === 'cards' ? (
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ maxHeight: 310, overflowY: 'auto', paddingRight: 4 }}>
+                {qaRounds.map((round, idx) => (
+                  <div key={`qa-round-${idx}`} className="qa-round-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <Tag color="blue" style={{ marginRight: 0, fontWeight: 600 }}>
+                        第 {idx + 1} 轮
+                      </Tag>
+                      <Space size={2}>
+                        <Button
+                          size="small"
+                          type="text"
+                          disabled={idx === 0}
+                          icon={<ArrowUpOutlined />}
+                          onClick={() => {
+                            const next = [...qaRounds];
+                            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                            setQaRounds(next);
+                          }}
+                        />
+                        <Button
+                          size="small"
+                          type="text"
+                          disabled={idx === qaRounds.length - 1}
+                          icon={<ArrowDownOutlined />}
+                          onClick={() => {
+                            const next = [...qaRounds];
+                            [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                            setQaRounds(next);
+                          }}
+                        />
+                        <Button
+                          size="small"
+                          type="text"
+                          danger
+                          disabled={qaRounds.length <= 1}
+                          icon={<DeleteOutlined />}
+                          onClick={() => setQaRounds(qaRounds.filter((_, i) => i !== idx))}
+                        />
+                      </Space>
+                    </div>
+                    <Input
+                      value={round.question}
+                      placeholder="请输入该轮买家提问，例如：这件连衣裙机洗会不会缩水变形？"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQaRounds((prev) => prev.map((r, i) => (i === idx ? { ...r, question: val } : r)));
+                      }}
+                      style={{ marginBottom: 6 }}
+                    />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
+                        必答要点：
+                      </Typography.Text>
+                      <Select
+                        mode="tags"
+                        size="small"
+                        style={{ flex: 1 }}
+                        placeholder="按回车添加关键词（例：冷水手洗、平铺阴干），留空则按通用语义判定"
+                        value={round.keyPoints}
+                        onChange={(vals) =>
+                          setQaRounds((prev) => prev.map((r, i) => (i === idx ? { ...r, keyPoints: vals } : r)))
+                        }
+                        tokenSeparators={[',', '，', '、', '；', ';']}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <Button
+                type="dashed"
+                block
+                size="small"
+                icon={<PlusOutlined />}
+                style={{ marginTop: 8 }}
+                onClick={() => setQaRounds((prev) => [...prev, { question: '', keyPoints: [] }])}
+              >
+                添加一轮问题
+              </Button>
+            </div>
+          ) : (
+            <Form.Item
+              name="question"
+              label="买家咨询问题（多个问句用分号分隔，切回「结构化问答卡」可逐轮配置必答要点）"
+              rules={[{ required: true, message: '请输入买家咨询问题' }]}
+            >
+              <Input.TextArea rows={4} placeholder="赠品发货时间，是跟所购商品一起发吗；如果分开发，什么时候能到" />
+            </Form.Item>
+          )}
+
+          <Form.Item name="acceptedAnswer" label="买家接受方案（作为评分时的标准回复参考）">
+            <Input.TextArea rows={2} placeholder="明确告知洗涤方式与护理建议，避免做无依据承诺" />
+          </Form.Item>
+
           <Form.Item
-            name="question"
-            label="买家咨询问题（多个问句用分号分隔，建议 6～10 轮）"
-            rules={[{ required: true, message: '请输入买家咨询问题' }]}
+            name="redLines"
+            label="红线雷区提示（可选）"
+            tooltip="记录该问题下客服绝对禁止的承诺或违规话术，便于质检与剧本编排参考"
           >
-            <Input.TextArea rows={3} placeholder="赠品发货时间，是跟所购商品一起发吗；如果分开发，什么时候能到" />
+            <Input maxLength={64} placeholder="例如：禁止承诺绝对不缩水、禁止承诺剪吊牌也能无条件退" />
           </Form.Item>
-          <Form.Item name="acceptedAnswer" label="买家接受方案（作为评分时的参考）">
-            <Input.TextArea rows={2} placeholder="明确告知赠品随主商品一起发出，并给出出库时效" />
-          </Form.Item>
+
           <Form.Item label="配图（可选）" tooltip="买家发来的截图或示意图，接待时可作为参考">
             <Space align="start">
               <Upload
@@ -546,7 +869,7 @@ export default function Backgrounds() {
                   value={qaImageUrl}
                   onChange={(e) => qaForm.setFieldValue('imageUrl', e.target.value)}
                   placeholder="也可直接填写图片地址"
-                  style={{ width: 300 }}
+                  style={{ width: 320 }}
                 />
                 {qaImageUrl ? (
                   <Button size="small" type="link" onClick={() => qaForm.setFieldValue('imageUrl', '')}>
@@ -594,9 +917,136 @@ export default function Backgrounds() {
             </Form.Item>
           </Space>
           <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 0 }}>
-            系统会按分号自动拆分为提问序列；不足 6 轮时，接待中会从补充追问池自动补足并在明细中标注。
+            提示：保存后将同步存储每轮问题与对应必答要点；生成剧本时会自动带入每轮考核规则。
           </Typography.Paragraph>
         </Form>
+      </Modal>
+
+      {/* 问题库批量导入弹窗（CSV / JSON） */}
+      <Modal
+        open={qaImportOpen}
+        title="问题库批量导入（Excel CSV / JSON）"
+        onCancel={() => !qaImporting && setQaImportOpen(false)}
+        onOk={submitQaImport}
+        okText="开始导入"
+        confirmLoading={qaImporting}
+        width={740}
+        destroyOnClose
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="支持直接上传 Excel 导出的 UTF-8 CSV 表格或 JSON 题库文件，新分类会自动建档"
+          description="CSV 列顺序：模板名称, 接待阶段(售前/售后), 模板分类, 买家咨询问题(分号分隔多轮), 每轮必答要点(分号分轮/顿号分要点), 买家接受方案, 红线雷区提示。"
+        />
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+          <Segmented
+            value={qaImportFormat}
+            onChange={(v) => setQaImportFormat(v as 'csv' | 'json')}
+            options={[
+              { value: 'csv', label: 'CSV (Excel 表格)' },
+              { value: 'json', label: 'JSON 题库' },
+            ]}
+          />
+          <Space size={6} wrap>
+            <Upload
+              accept=".csv,.json,.txt"
+              showUploadList={false}
+              beforeUpload={(file) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const text = String(reader.result || '');
+                  setQaImportText(text);
+                  if (file.name.endsWith('.json') || text.trim().startsWith('{') || text.trim().startsWith('[')) {
+                    setQaImportFormat('json');
+                  } else {
+                    setQaImportFormat('csv');
+                  }
+                  message.success(`已读取文件：${file.name}`);
+                };
+                reader.readAsText(file, 'utf-8');
+                return false;
+              }}
+            >
+              <Button size="small" icon={<UploadOutlined />}>
+                选择本地文件
+              </Button>
+            </Upload>
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              onClick={() => {
+                const sampleCsv = `\uFEFF模板名称,接待阶段,模板分类,买家咨询问题(分号分隔多轮),每轮必答要点(分号分轮/顿号分要点),买家接受方案,红线雷区提示\n女装专项-真丝衬衣机洗与防勾丝,售前,女装专项,这件真丝衬衣可以丢洗衣机洗吗；平时穿着容易勾丝或发黄吗；收到试穿不合适有运费险吗,冷水手洗、轻柔；避免尖锐物、阴干；运费险、退换,建议冷水轻柔手洗并平铺阴干，说明日常防勾丝要点及七天退换政策,禁止承诺绝对不缩水、禁止承诺可机洗暴晒`;
+                downloadTextFile('qa-import-template.csv', sampleCsv, 'text/csv;charset=utf-8');
+                message.success('已下载 CSV 导入模板');
+              }}
+            >
+              下载 CSV 模板
+            </Button>
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              onClick={() => {
+                const sampleJson = JSON.stringify(
+                  {
+                    version: '1.0',
+                    items: [
+                      {
+                        templateName: '女装专项-羊毛大衣起球与干洗咨询',
+                        stage: 'presale',
+                        category: '女装专项',
+                        rounds: [
+                          { question: '这件羊毛大衣穿久了袖口和腋下容易起球吗？', keyPoints: ['摩擦', '去球'] },
+                          { question: '平时怎么打理，可以自己在家水洗吗？', keyPoints: ['干洗', '水洗'] },
+                          { question: '收到后尺码偏大能免费换小一码吗？', keyPoints: ['换码', '运费险'] },
+                        ],
+                        acceptedAnswer: '客观说明羊毛摩擦处轻微起球属正常并给去球建议，推荐专业干洗，告知换码流程',
+                        redLines: '禁止承诺永不起球',
+                      },
+                    ],
+                  },
+                  null,
+                  2,
+                );
+                downloadTextFile('qa-import-template.json', sampleJson, 'application/json;charset=utf-8');
+                message.success('已下载 JSON 导入模板');
+              }}
+            >
+              下载 JSON 模板
+            </Button>
+          </Space>
+        </div>
+
+        <div style={{ marginBottom: 10 }}>
+          <Space size={8}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              同名模板处理策略：
+            </Typography.Text>
+            <Radio.Group
+              size="small"
+              value={qaImportMode}
+              onChange={(e) => setQaImportMode(e.target.value)}
+              options={[
+                { value: 'skip', label: '同名跳过（保留已有）' },
+                { value: 'overwrite', label: '同名覆盖更新' },
+              ]}
+            />
+          </Space>
+        </div>
+
+        <Input.TextArea
+          value={qaImportText}
+          onChange={(e) => setQaImportText(e.target.value)}
+          rows={11}
+          placeholder={
+            qaImportFormat === 'csv'
+              ? '粘贴 CSV 内容，或点击上方「选择本地文件」上传 .csv 文件'
+              : '粘贴 JSON 题库数组或 { "items": [...] }，或点击上方「选择本地文件」上传 .json 文件'
+          }
+          style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5 }}
+        />
       </Modal>
 
       {/* 新建维度 / 给维度加可选值（客户 2026-10-10 多维分类） */}

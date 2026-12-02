@@ -6,6 +6,7 @@ import { allocateStyles, normalizeRatios } from '../../domain/style-ratio';
 import { createRng } from '../../domain/rng';
 import { checkRounds } from '../../domain/extraction';
 import { buildQuestionSeq as buildSeq, normalizeLegacyQuestionSeq } from '../../domain/question-seq';
+import { orderStageForQuestion } from '../../domain/order';
 import { SettingsService } from '../settings/settings.service';
 import { ScriptQuestion } from '../../domain/types';
 import { BUILTIN_QA_BY_NAME } from '../../db/seed-content';
@@ -18,6 +19,17 @@ import {
   diversifyScriptQuestionSeq,
   pickAutoBackgroundsForQa,
 } from '../../domain/script-variation';
+import {
+  BUILTIN_SCENARIO_PACKS,
+  parseJsonToScriptPackage,
+  parseMarkdownToScripts,
+  portableRoundToScriptQuestion,
+  PortableScript,
+  ScriptPackage,
+  scriptQuestionToPortableRound,
+  serializePackageToMarkdown,
+} from '../../domain/script-package';
+import { evaluateScriptDryRun } from '../../domain/script-dry-run';
 
 /** 案例回流统一使用的背景名（方案 F3-07）。 */
 const CASE_BACKGROUND_NAME = '案例回流';
@@ -185,12 +197,15 @@ export class ScriptsService {
   async detail(id: number) {
     const row = await this.db.one(
       `SELECT s.id, s.script_no AS "scriptNo", s.name, s.category, s.stage, s.status,
+              s.bg_id AS "bgId", s.qa_id AS "qaId", s.style_id AS "styleId", s.style_manual AS "styleManual",
               s.question_seq AS "questionSeq", s.product_ids AS "productIds", s.practiced_count AS "practicedCount",
               s.avg_score AS "avgScore", b.name AS "bgName", b.description AS "bgDescription",
-              q.template_name AS "qaTemplate", q.question AS "qaQuestion", q.accepted_answer AS "acceptedAnswer"
+              q.template_name AS "qaTemplate", q.question AS "qaQuestion", q.accepted_answer AS "acceptedAnswer",
+              st.code AS "styleCode", st.name AS "styleName"
        FROM scripts s
        LEFT JOIN buyer_bg b ON b.id = s.bg_id
        LEFT JOIN buyer_qa q ON q.id = s.qa_id
+       LEFT JOIN styles st ON st.id = s.style_id
        WHERE s.id = $1`,
       [id]
     );
@@ -387,11 +402,66 @@ export class ScriptsService {
   }
 
   async update(id: number, body: any) {
-    const current = await this.db.one(`SELECT * FROM scripts WHERE id = $1`, [id]);
+    const current = await this.db.one<any>(`SELECT * FROM scripts WHERE id = $1`, [id]);
     if (!current) throw new BizError(ERR.NOT_FOUND, '剧本不存在');
+    const resolvedStage: 'presale' | 'aftersale' = (body.stage || current.stage) === 'aftersale' ? 'aftersale' : 'presale';
+
+    let nextStyleId: number | null = null;
+    let nextStyleManual: boolean | null = null;
+    if (body.styleCode === 'auto' || body.styleCode === '') {
+      nextStyleManual = false;
+    } else if (typeof body.styleCode === 'string' && body.styleCode.trim()) {
+      const pickedStyle = await this.db.one<{ id: number }>(
+        `SELECT id FROM styles WHERE code = $1 AND status = 1`,
+        [body.styleCode.trim()],
+      );
+      if (!pickedStyle) throw new BizError(ERR.PARAM, `沟通风格不存在或已停用：${body.styleCode}`);
+      nextStyleId = pickedStyle.id;
+      nextStyleManual = true;
+    }
+
+    let nextBgId: number | null = null;
+    if (body.bgId !== undefined && body.bgId !== null) {
+      const bgRow = await this.db.one<{ id: number }>(`SELECT id FROM buyer_bg WHERE id = $1`, [Number(body.bgId)]);
+      if (!bgRow) throw new BizError(ERR.PARAM, '所选买家咨询背景不存在');
+      nextBgId = bgRow.id;
+    }
+
     let questionSeq: ScriptQuestion[] | null = body.questionSeq ? body.questionSeq : null;
     if (questionSeq !== null) {
       if (!Array.isArray(questionSeq)) throw new BizError(ERR.PARAM, '问题序列必须是数组');
+      if (!questionSeq.length) throw new BizError(ERR.PARAM, '剧本至少需要保留 1 个提问轮次');
+      questionSeq = questionSeq.map((question, idx) => {
+        const text = String(question?.question || '').trim();
+        if (!text) throw new BizError(ERR.PARAM, `第 ${idx + 1} 轮提问内容不能为空`);
+        const keyPoints = Array.isArray(question.keyPoints) && question.keyPoints.length
+          ? question.keyPoints.map((kp) => String(kp || '').trim()).filter(Boolean)
+          : ['有效回应'];
+        const stage: 'presale' | 'aftersale' =
+          question.stage === 'aftersale' || question.stage === 'presale' ? question.stage : resolvedStage;
+        const normalized: ScriptQuestion = {
+          ...question,
+          seq: idx + 1,
+          question: text,
+          keyPoints: keyPoints.length ? keyPoints : ['有效回应'],
+          sourceType: question.sourceType === 'derived' || question.sourceType === 'optional' ? question.sourceType : 'core',
+          stage,
+          // 编辑保存后同步 baseQuestion 与话术模板，确保运行时所见即所得，不回退旧文本
+          ...(question.baseQuestion !== undefined ? { baseQuestion: text } : {}),
+          ...(question.conversationPlan
+            ? {
+              conversationPlan: {
+                ...question.conversationPlan,
+                promptTemplates: question.conversationPlan.promptTemplates?.length
+                  ? [text, ...question.conversationPlan.promptTemplates.slice(1)]
+                  : [text],
+              },
+            }
+            : {}),
+        };
+        return { ...normalized, orderStage: orderStageForQuestion(normalized) };
+      });
+
       const goalIds = new Set<string>();
       for (const question of questionSeq) {
         if (question.semanticGoals === undefined) continue;
@@ -416,29 +486,459 @@ export class ScriptsService {
         }
       }
 
-      // 手工调整语义目标后同步主目标元数据，避免 semanticGoals.isPrimary 与
-      // goalPriority / primaryGoal / customerGoal 出现两套口径。
-      const goalsBySeq = Object.fromEntries(
-        questionSeq.map((question) => [String(question.seq), question.semanticGoals || []]),
-      );
-      questionSeq = this.applySemanticGoals(questionSeq, goalsBySeq);
+      const hasAnyGoals = questionSeq.some((q) => Array.isArray(q.semanticGoals) && q.semanticGoals.length > 0);
+      if (hasAnyGoals) {
+        const goalsBySeq = Object.fromEntries(
+          questionSeq.map((question) => [String(question.seq), question.semanticGoals || []]),
+        );
+        questionSeq = this.applySemanticGoals(questionSeq, goalsBySeq);
+      }
     }
+
+    if (body.category && String(body.category).trim()) {
+      await this.ensureScriptCategory(String(body.category).trim());
+    }
+
     await this.db.query(
       `UPDATE scripts SET name = COALESCE($2, name), category = COALESCE($3, category), stage = COALESCE($4, stage),
                           product_ids = COALESCE($5::jsonb, product_ids), question_seq = COALESCE($6::jsonb, question_seq),
-                          status = COALESCE($7, status), updated_at = now()
+                          status = COALESCE($7, status), bg_id = COALESCE($8, bg_id),
+                          style_id = COALESCE($9, style_id), style_manual = COALESCE($10, style_manual),
+                          updated_at = now()
        WHERE id = $1`,
       [
         id,
         body.name ?? null,
-        body.category ?? null,
+        body.category ? String(body.category).trim() : null,
         body.stage ?? null,
         body.productIds ? JSON.stringify(body.productIds) : null,
         questionSeq ? JSON.stringify(questionSeq) : null,
         body.status ?? null,
+        nextBgId,
+        nextStyleId,
+        nextStyleManual,
       ]
     );
     return { success: true };
+  }
+
+  private async ensureScriptCategory(categoryName: string): Promise<void> {
+    const clean = String(categoryName || '').trim().slice(0, 30);
+    if (!clean) return;
+    const dictRow = await this.db.one<{ id: number }>(`SELECT id FROM categories WHERE type = 'script' AND name = $1`, [clean]);
+    if (!dictRow) {
+      const maxSort = await this.db.one<{ max: number }>(`SELECT COALESCE(max(sort),0)::int AS max FROM categories WHERE type = 'script'`);
+      await this.db.query(`INSERT INTO categories (type, name, parent_id, sort) VALUES ('script',$1,NULL,$2)`, [clean, (maxSort?.max || 0) + 1]);
+    }
+  }
+
+  /** 内置可复用女装场景模板包列表（借鉴 tau-bench 任务集 + TextUs 方案库）。 */
+  listPacks() {
+    return BUILTIN_SCENARIO_PACKS.map((pack) => ({
+      id: pack.id,
+      name: pack.name,
+      tag: pack.tag,
+      difficulty: pack.difficulty,
+      stage: pack.stage,
+      description: pack.description,
+      highlights: pack.highlights,
+      scriptCount: pack.scripts.length,
+      previewScripts: pack.scripts.map((s) => ({
+        name: s.name,
+        stage: s.stage,
+        bgName: s.bgName,
+        roundsCount: s.rounds.length,
+        firstQuestion: s.rounds[0]?.question || '',
+        rubric: s.rubric,
+      })),
+    }));
+  }
+
+  /** 一键套用内置场景模板包到当前店铺。 */
+  async applyPack(
+    packId: string,
+    body: { productIds?: number[]; category?: string; styleCode?: string; diversify?: boolean },
+    accountId: number,
+  ) {
+    const pack = BUILTIN_SCENARIO_PACKS.find((p) => p.id === packId);
+    if (!pack) throw new BizError(ERR.NOT_FOUND, '场景模板包不存在');
+    const scriptsToImport: PortableScript[] = pack.scripts.map((s) => ({
+      ...s,
+      ...(body?.category ? { category: body.category } : {}),
+      ...(body?.styleCode && body.styleCode !== 'auto' ? { styleCode: body.styleCode } : {}),
+    }));
+    const result = await this.importPortableScripts(scriptsToImport, {
+      productIds: body?.productIds,
+      diversify: !!body?.diversify,
+      accountId,
+    });
+    return { packId: pack.id, packName: pack.name, ...result };
+  }
+
+  /** 克隆剧本：mode='copy' 原样复制，mode='variant' 自动切换买家背景并生成情境化差异变体。 */
+  async clone(
+    id: number,
+    body: { mode?: 'copy' | 'variant'; bgId?: number; styleCode?: string; name?: string },
+    accountId: number,
+  ) {
+    const src = await this.db.one<any>(
+      `SELECT s.*, b.name AS bg_name, b.description AS bg_description, q.template_name AS qa_template, q.category AS qa_category,
+              st.code AS style_code
+       FROM scripts s
+       LEFT JOIN buyer_bg b ON b.id = s.bg_id
+       LEFT JOIN buyer_qa q ON q.id = s.qa_id
+       LEFT JOIN styles st ON st.id = s.style_id
+       WHERE s.id = $1`,
+      [id],
+    );
+    if (!src) throw new BizError(ERR.NOT_FOUND, '原剧本不存在');
+
+    const mode = body?.mode === 'variant' ? 'variant' : 'copy';
+    const productIds: number[] = Array.isArray(src.product_ids) ? src.product_ids : [];
+    let targetBgId = Number(src.bg_id);
+    let targetBgName = String(src.bg_name || '通用买家');
+    let targetBgDesc = String(src.bg_description || '');
+
+    if (body?.bgId) {
+      const picked = await this.db.one<{ id: number; name: string; description?: string }>(
+        `SELECT id, name, description FROM buyer_bg WHERE id = $1`,
+        [Number(body.bgId)],
+      );
+      if (!picked) throw new BizError(ERR.PARAM, '所选买家背景不存在');
+      targetBgId = picked.id;
+      targetBgName = picked.name;
+      targetBgDesc = picked.description || '';
+    } else if (mode === 'variant') {
+      const allBgs = await this.db.many<AutoBackgroundCandidate>(
+        `SELECT id, name, description, category FROM buyer_bg ORDER BY id`,
+      );
+      const candidates = allBgs.filter((b) => b.id !== targetBgId);
+      const picked = pickAutoBackgroundsForQa(
+        { stage: src.stage, category: src.qa_category || '女装专项', template_name: src.qa_template || src.name },
+        candidates.length ? candidates : allBgs,
+        1,
+        Date.now(),
+      )[0];
+      if (picked) {
+        targetBgId = picked.id;
+        targetBgName = picked.name;
+        targetBgDesc = picked.description || '';
+      }
+    }
+
+    let targetStyleId = Number(src.style_id);
+    let targetStyleCode = String(src.style_code || 'friendly');
+    let targetStyleManual = !!src.style_manual;
+    if (body?.styleCode && body.styleCode !== 'auto') {
+      const st = await this.db.one<{ id: number; code: string }>(`SELECT id, code FROM styles WHERE code = $1 AND status = 1`, [body.styleCode]);
+      if (st) {
+        targetStyleId = st.id;
+        targetStyleCode = st.code;
+        targetStyleManual = true;
+      }
+    }
+
+    const baseSeq: ScriptQuestion[] = normalizeLegacyQuestionSeq(Array.isArray(src.question_seq) ? src.question_seq : []);
+    let nextSeq = baseSeq;
+    if (mode === 'variant') {
+      const firstProd = productIds.length
+        ? await this.db.one<{ title: string; category: string }>(`SELECT title, category FROM products WHERE id = $1`, [productIds[0]])
+        : null;
+      nextSeq = diversifyScriptQuestionSeq(baseSeq, {
+        bgName: targetBgName,
+        bgDescription: targetBgDesc,
+        productTitle: firstProd?.title,
+        productCategory: firstProd?.category,
+        styleCode: targetStyleCode,
+        stage: src.stage,
+        variantIndex: (Date.now() % 5) + 1,
+        seed: Date.now(),
+      });
+    }
+
+    const [scriptNo] = await this.nextScriptNos(1);
+    const bgShort = targetBgName.replace(/^[^：:]*[：:]/, '');
+    const defaultName =
+      mode === 'variant'
+        ? `${src.stage === 'aftersale' ? '售后' : '售前'}-${bgShort}-${src.qa_template || src.name}（变体）`
+        : `${src.name}（副本）`;
+    const nextName = String(body?.name || defaultName).trim().slice(0, 150);
+
+    const row = await this.db.one<{ id: number }>(
+      `INSERT INTO scripts (script_no, name, category, stage, bg_id, qa_id, style_id, style_manual, product_ids, question_seq, status, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,1,$11) RETURNING id`,
+      [
+        scriptNo,
+        nextName,
+        src.category || '培训',
+        src.stage === 'aftersale' ? 'aftersale' : 'presale',
+        targetBgId,
+        src.qa_id,
+        targetStyleId,
+        targetStyleManual,
+        JSON.stringify(productIds),
+        JSON.stringify(nextSeq),
+        accountId,
+      ],
+    );
+
+    return { id: row.id, scriptNo, name: nextName, mode, rounds: nextSeq.length };
+  }
+
+  /** 将勾选的剧本导出为可复用的标准 JSON 剧本包或 Markdown 大纲。 */
+  async exportScripts(body: { ids?: number[]; format?: 'json' | 'markdown'; packName?: string }) {
+    const format = body?.format === 'markdown' ? 'markdown' : 'json';
+    const ids = [...new Set((body?.ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    const whereSql = ids.length ? `WHERE s.id IN (${ids.map((_, i) => `$${i + 1}`).join(',')})` : '';
+    const rows = await this.db.many<any>(
+      `SELECT s.id, s.name, s.category, s.stage, s.question_seq AS "questionSeq", s.product_ids AS "productIds",
+              b.name AS "bgName", b.description AS "bgDescription",
+              q.template_name AS "qaTemplate", q.accepted_answer AS "acceptedAnswer",
+              st.code AS "styleCode"
+       FROM scripts s
+       LEFT JOIN buyer_bg b ON b.id = s.bg_id
+       LEFT JOIN buyer_qa q ON q.id = s.qa_id
+       LEFT JOIN styles st ON st.id = s.style_id
+       ${whereSql}
+       ORDER BY s.id DESC
+       LIMIT 100`,
+      ids,
+    );
+    if (!rows.length) throw new BizError(ERR.PARAM, '没有可导出的剧本');
+
+    const allProductIds = [...new Set(rows.flatMap((r) => (Array.isArray(r.productIds) ? r.productIds.map(Number) : [])))];
+    const prodCategoryMap = new Map<number, string>();
+    if (allProductIds.length) {
+      const prods = await this.db.many<{ id: number; category: string }>(
+        `SELECT id, category FROM products WHERE id IN (${allProductIds.map((_, i) => `$${i + 1}`).join(',')})`,
+        allProductIds,
+      );
+      prods.forEach((p) => prodCategoryMap.set(Number(p.id), String(p.category || '')));
+    }
+
+    const scripts: PortableScript[] = rows.map((row) => {
+      const seq = normalizeLegacyQuestionSeq((row.questionSeq || []) as ScriptQuestion[]);
+      const cats = [...new Set((Array.isArray(row.productIds) ? row.productIds : []).map((pid: number) => prodCategoryMap.get(Number(pid))).filter(Boolean))] as string[];
+      return {
+        name: row.name,
+        category: row.category || '培训',
+        stage: row.stage === 'aftersale' ? 'aftersale' : 'presale',
+        ...(row.styleCode ? { styleCode: row.styleCode } : {}),
+        ...(row.bgName ? { bgName: row.bgName } : {}),
+        ...(row.bgDescription ? { bgDescription: row.bgDescription } : {}),
+        ...(row.qaTemplate ? { qaTemplate: row.qaTemplate } : {}),
+        ...(row.acceptedAnswer ? { acceptedAnswer: row.acceptedAnswer } : {}),
+        ...(cats.length ? { productCategories: cats } : {}),
+        rounds: seq.map((q, idx) => scriptQuestionToPortableRound(q, idx)),
+      };
+    });
+
+    const pkg: ScriptPackage = {
+      version: '1.0',
+      packName: body?.packName || `导出剧本包（${scripts.length}套）`,
+      exportedAt: new Date().toISOString(),
+      scripts,
+    };
+    const stamp = new Date().toISOString().slice(0, 10);
+    return {
+      format,
+      count: scripts.length,
+      filename: `scripts-pack-${stamp}.${format === 'markdown' ? 'md' : 'json'}`,
+      content: format === 'markdown' ? serializePackageToMarkdown(pkg) : JSON.stringify(pkg, null, 2),
+    };
+  }
+
+  /** 导入可复用剧本包（支持 JSON 或 Markdown 大纲），自动绑定兼容商品与背景。 */
+  async importScripts(
+    body: { format?: 'json' | 'markdown'; content?: string; productIds?: number[]; category?: string; diversify?: boolean },
+    accountId: number,
+  ) {
+    const raw = String(body?.content || '').trim();
+    if (!raw) throw new BizError(ERR.PARAM, '请粘贴或上传要导入的剧本内容');
+    const format: 'json' | 'markdown' =
+      body?.format === 'markdown' || (!body?.format && !raw.startsWith('{') && !raw.startsWith('[')) ? 'markdown' : 'json';
+
+    let scripts: PortableScript[];
+    try {
+      scripts = format === 'markdown' ? parseMarkdownToScripts(raw) : parseJsonToScriptPackage(raw).scripts;
+    } catch (e) {
+      throw new BizError(ERR.PARAM, (e as Error).message);
+    }
+    if (!scripts.length) throw new BizError(ERR.PARAM, '未解析出有效剧本，请检查格式');
+
+    const overridden = body?.category ? scripts.map((s) => ({ ...s, category: body.category })) : scripts;
+    const result = await this.importPortableScripts(overridden, {
+      productIds: body?.productIds,
+      diversify: !!body?.diversify,
+      accountId,
+    });
+    return { format, ...result };
+  }
+
+  private async importPortableScripts(
+    scripts: PortableScript[],
+    opts: { productIds?: number[]; diversify?: boolean; accountId: number },
+  ): Promise<{ total: number; created: { id: number; scriptNo: string; name: string; rounds: number }[] }> {
+    const defaultStyle = await this.db.one<{ id: number; code: string }>(`SELECT id, code FROM styles WHERE status = 1 ORDER BY sort, id LIMIT 1`);
+    if (!defaultStyle) throw new BizError(ERR.PARAM, '还没有可用的沟通风格，请先配置');
+    const styleRows = await this.db.many<{ id: number; code: string }>(`SELECT id, code FROM styles WHERE status = 1`);
+    const styleByCode = new Map(styleRows.map((s) => [s.code, s]));
+
+    const activeProducts = await this.db.many<{ id: number; title: string; category: string }>(
+      `SELECT id, title, category FROM products WHERE status = 1 AND deleted_at IS NULL ORDER BY id`,
+    );
+    if (!activeProducts.length) throw new BizError(ERR.PARAM, '当前没有上架商品，无法导入剧本');
+    const preferredProducts = opts.productIds?.length
+      ? activeProducts.filter((p) => opts.productIds!.includes(Number(p.id)))
+      : [];
+
+    const allBgs = await this.db.many<AutoBackgroundCandidate>(`SELECT id, name, description, category FROM buyer_bg ORDER BY id`);
+    const scriptNos = await this.nextScriptNos(scripts.length);
+    const usedNames = new Set<string>();
+    const created: { id: number; scriptNo: string; name: string; rounds: number }[] = [];
+
+    for (let i = 0; i < scripts.length; i += 1) {
+      const item = scripts[i];
+      const stage: 'presale' | 'aftersale' = item.stage === 'aftersale' ? 'aftersale' : 'presale';
+      const category = String(item.category || '培训').trim().slice(0, 30) || '培训';
+      await this.ensureScriptCategory(category);
+
+      // 1. 解析/复用买家背景
+      let bgRow: { id: number; name: string; description?: string | null } | null = null;
+      if (item.bgName) {
+        bgRow = await this.db.one<{ id: number; name: string; description?: string | null }>(
+          `SELECT id, name, description FROM buyer_bg WHERE name = $1 LIMIT 1`,
+          [item.bgName],
+        );
+        if (!bgRow) {
+          const insertedBg = await this.db.one<{ id: number }>(
+            `INSERT INTO buyer_bg (name, description, category, created_by) VALUES ($1,$2,$3,$4) RETURNING id`,
+            [item.bgName.slice(0, 80), String(item.bgDescription || '').slice(0, 300), '女装专项', opts.accountId],
+          );
+          bgRow = { id: insertedBg.id, name: item.bgName, description: item.bgDescription || '' };
+        }
+      } else {
+        const autoBg = pickAutoBackgroundsForQa(
+          { stage, category: '女装专项', template_name: item.name },
+          allBgs,
+          1,
+          Date.now() + i * 37,
+        )[0];
+        if (autoBg) bgRow = autoBg;
+      }
+      if (!bgRow) throw new BizError(ERR.PARAM, '缺少可用的买家咨询背景');
+
+      // 2. 复用或建档 buyer_qa（保持外键与问题库同源）
+      const qaName = String(item.qaTemplate || item.name).trim().slice(0, 80);
+      let qaRow = await this.db.one<{ id: number }>(`SELECT id FROM buyer_qa WHERE template_name = $1 LIMIT 1`, [qaName]);
+      const qList = item.rounds.map((r) => r.question);
+      const kpList = item.rounds.map((r) => (r.keyPoints?.length ? r.keyPoints : ['有效回应']));
+      if (!qaRow) {
+        const dims = item.rubric?.redLines?.length ? { 红线雷区: item.rubric.redLines.join('；').slice(0, 64) } : {};
+        qaRow = await this.db.one<{ id: number }>(
+          `INSERT INTO buyer_qa (template_name, question, question_list, accepted_answer, key_points, stage, category, dims, created_by)
+           VALUES ($1,$2,$3::jsonb,$4,$5::jsonb,$6,$7,$8::jsonb,$9) RETURNING id`,
+          [
+            qaName,
+            qList.join('；').slice(0, 1000),
+            JSON.stringify(qList),
+            item.acceptedAnswer ? item.acceptedAnswer.slice(0, 1500) : null,
+            JSON.stringify(kpList),
+            stage,
+            item.productCategories?.includes('女装') ? '女装专项' : '通用',
+            JSON.stringify(dims),
+            opts.accountId,
+          ],
+        );
+      }
+
+      // 3. 选择兼容商品
+      const pool = preferredProducts.length
+        ? preferredProducts
+        : item.productCategories?.length
+          ? activeProducts.filter((p) => item.productCategories!.includes(p.category))
+          : activeProducts;
+      const compatible = (pool.length ? pool : activeProducts).filter((p) => isProductCompatibleWithQuestions(p.category, qList));
+      const pickedProduct = (compatible.length ? compatible : activeProducts)[i % (compatible.length ? compatible.length : activeProducts.length)];
+
+      // 4. 组装轮次序列（可选差异化改写）
+      const stylePicked = item.styleCode ? styleByCode.get(item.styleCode) : undefined;
+      const styleId = stylePicked?.id ?? defaultStyle.id;
+      const styleCode = stylePicked?.code ?? defaultStyle.code;
+      const rawSeq = item.rounds.map((r, idx) => portableRoundToScriptQuestion(r, idx, stage));
+      const finalSeq = opts.diversify
+        ? diversifyScriptQuestionSeq(rawSeq, {
+          bgName: bgRow.name,
+          bgDescription: bgRow.description,
+          productTitle: pickedProduct.title,
+          productCategory: pickedProduct.category,
+          styleCode,
+          stage,
+          variantIndex: i,
+          seed: Date.now() + i * 131,
+        })
+        : rawSeq;
+
+      let finalName = String(item.name || qaName).trim().slice(0, 150);
+      if (usedNames.has(finalName)) {
+        finalName = buildDistinctScriptName(stage, bgRow.name, qaName, usedNames, i);
+      } else {
+        usedNames.add(finalName);
+      }
+
+      const inserted = await this.db.one<{ id: number }>(
+        `INSERT INTO scripts (script_no, name, category, stage, bg_id, qa_id, style_id, style_manual, product_ids, question_seq, status, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,1,$11) RETURNING id`,
+        [
+          scriptNos[i],
+          finalName,
+          category,
+          stage,
+          bgRow.id,
+          qaRow.id,
+          styleId,
+          !!stylePicked,
+          JSON.stringify([pickedProduct.id]),
+          JSON.stringify(finalSeq),
+          opts.accountId,
+        ],
+      );
+      created.push({ id: inserted.id, scriptNo: scriptNos[i], name: finalName, rounds: finalSeq.length });
+    }
+
+    return { total: created.length, created };
+  }
+
+  /** 剧本编辑器右侧交互试跑（Dry-Run）：使用真实训练判定规则即时验证单轮客服话术。 */
+  async dryRun(body: {
+    question: ScriptQuestion;
+    reply: string;
+    productId?: number;
+    productTitle?: string;
+    bgName?: string;
+    transferred?: boolean;
+  }) {
+    if (!body?.question?.question) throw new BizError(ERR.PARAM, '缺少当前试跑轮次问题');
+    let productTitle = body.productTitle || '';
+    let productCategory = '';
+    if (!productTitle && body.productId) {
+      const prod = await this.db.one<{ title: string; category: string }>(
+        `SELECT title, category FROM products WHERE id = $1`,
+        [Number(body.productId)],
+      );
+      if (prod) {
+        productTitle = prod.title;
+        productCategory = prod.category;
+      }
+    }
+    return evaluateScriptDryRun({
+      question: body.question,
+      reply: body.reply || '',
+      productTitle,
+      productCategory,
+      bgName: body.bgName,
+      transferred: !!body.transferred,
+    });
   }
 
   /**

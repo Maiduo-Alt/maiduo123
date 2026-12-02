@@ -17,6 +17,40 @@ export class ScriptsController {
     return this.scripts.stats(limit ? Number(limit) : undefined);
   }
 
+  /** 内置可复用女装场景模板包列表。 */
+  @Get('packs')
+  packs() {
+    return this.scripts.listPacks();
+  }
+
+  /** 一键套用内置场景模板包。 */
+  @Roles('admin', 'leader')
+  @Post('packs/:packId/apply')
+  applyPack(@Param('packId') packId: string, @Body() body: any, @CurrentUser() user: AuthUser) {
+    return this.scripts.applyPack(packId, body || {}, user.id);
+  }
+
+  /** 导出可复用剧本包（JSON / Markdown）。 */
+  @Roles('admin', 'leader')
+  @Post('export')
+  exportScripts(@Body() body: any) {
+    return this.scripts.exportScripts(body || {});
+  }
+
+  /** 导入可复用剧本包（JSON / Markdown）。 */
+  @Roles('admin', 'leader')
+  @Post('import')
+  importScripts(@Body() body: any, @CurrentUser() user: AuthUser) {
+    return this.scripts.importScripts(body || {}, user.id);
+  }
+
+  /** 剧本编辑器右侧实时试跑沙盒（Dry-Run）。 */
+  @Roles('admin', 'leader')
+  @Post('dry-run')
+  dryRun(@Body() body: any) {
+    return this.scripts.dryRun(body || {});
+  }
+
   @Get(':id')
   detail(@Param('id') id: string) {
     return this.scripts.detail(Number(id));
@@ -25,6 +59,13 @@ export class ScriptsController {
   @Get(':id/preview')
   preview(@Param('id') id: string) {
     return this.scripts.detail(Number(id));
+  }
+
+  /** 一键克隆剧本或生成情境化差异变体。 */
+  @Roles('admin', 'leader')
+  @Post(':id/clone')
+  clone(@Param('id') id: string, @Body() body: any, @CurrentUser() user: AuthUser) {
+    return this.scripts.clone(Number(id), body || {}, user.id);
   }
 
   @Roles('admin', 'leader')

@@ -3,6 +3,13 @@ import { DbService } from '../../db/db.service';
 import { BizError, ERR } from '../../common/errors';
 import { BUILTIN_QA_BY_NAME } from '../../db/seed-content';
 import { normalizePage, pageResult, PageQuery } from '../../common/pagination';
+import {
+  normalizeQaQuestionsAndPoints,
+  parseCsvToQas,
+  parseJsonToQas,
+  PortableQaItem,
+  serializeQasToCsv,
+} from '../../domain/qa-io';
 
 @Injectable()
 export class MaterialsService {
@@ -115,26 +122,36 @@ export class MaterialsService {
 
   async createContent(body: any, accountId: number) {
     if (!body.templateName) throw new BizError(ERR.PARAM, '模板名称为必填项');
-    if (!body.question) throw new BizError(ERR.PARAM, '买家咨询问题为必填项');
-    const questionList = this.splitQuestions(body.question);
-    const keyPoints = Array.isArray(body.keyPoints) && body.keyPoints.length ? body.keyPoints : questionList.map(() => ['有效回应']);
+    const rawQuestionInput = Array.isArray(body.questionList) && body.questionList.length ? body.questionList : body.question;
+    if (!rawQuestionInput || (Array.isArray(rawQuestionInput) && !rawQuestionInput.length)) {
+      throw new BizError(ERR.PARAM, '买家咨询问题为必填项');
+    }
+    const { questionList, keyPoints } = normalizeQaQuestionsAndPoints(rawQuestionInput, body.keyPoints);
+    if (!questionList.length) throw new BizError(ERR.PARAM, '买家咨询问题为必填项');
+    const questionText = (typeof body.question === 'string' && body.question.trim() && !Array.isArray(body.questionList))
+      ? body.question.trim()
+      : questionList.join('；').slice(0, 1000);
+    const dims = this.sanitizeDims(body.dims);
+    if (typeof body.redLines === 'string' && body.redLines.trim()) {
+      dims['红线雷区'] = body.redLines.trim().slice(0, 64);
+    }
     const row = await this.db.one<{ id: number }>(
       `INSERT INTO buyer_qa (template_name, question, question_list, image_url, accepted_answer, key_points, stage, category, dims, created_by)
        VALUES ($1,$2,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9::jsonb,$10) RETURNING id`,
       [
-        body.templateName,
-        body.question,
+        String(body.templateName).trim().slice(0, 80),
+        questionText,
         JSON.stringify(questionList),
         body.imageUrl || null,
         body.acceptedAnswer || null,
         JSON.stringify(keyPoints),
         body.stage === 'aftersale' ? 'aftersale' : 'presale',
         body.category || '通用',
-        JSON.stringify(this.sanitizeDims(body.dims)),
+        JSON.stringify(dims),
         accountId,
       ]
     );
-    return { id: row.id, questionList };
+    return { id: row.id, questionList, keyPoints };
   }
 
   /** 多维分类只保留「字符串键 + 字符串值」，最多 10 个维度，防止脏数据入库。 */
@@ -153,7 +170,31 @@ export class MaterialsService {
 
   async updateContent(id: number, body: any) {
     let questionList: string[] | null = null;
-    if (body.question) questionList = this.splitQuestions(body.question);
+    let questionText: string | null = body.question ?? null;
+    let keyPoints: string[][] | null = null;
+
+    if (Array.isArray(body.questionList) && body.questionList.length) {
+      const normalized = normalizeQaQuestionsAndPoints(body.questionList, body.keyPoints);
+      questionList = normalized.questionList;
+      questionText = questionList.join('；').slice(0, 1000);
+      keyPoints = normalized.keyPoints;
+    } else if (body.question) {
+      const normalized = normalizeQaQuestionsAndPoints(body.question, body.keyPoints);
+      questionList = normalized.questionList;
+      if (body.keyPoints) keyPoints = normalized.keyPoints;
+    } else if (Array.isArray(body.keyPoints)) {
+      keyPoints = body.keyPoints;
+    }
+
+    let nextDims: Record<string, string> | null = null;
+    if (body.dims !== undefined || body.redLines !== undefined) {
+      nextDims = this.sanitizeDims(body.dims || {});
+      if (typeof body.redLines === 'string') {
+        if (body.redLines.trim()) nextDims['红线雷区'] = body.redLines.trim().slice(0, 64);
+        else delete nextDims['红线雷区'];
+      }
+    }
+
     await this.db.query(
       `UPDATE buyer_qa SET template_name = COALESCE($2, template_name),
                            question = COALESCE($3, question),
@@ -168,18 +209,160 @@ export class MaterialsService {
        WHERE id = $1`,
       [
         id,
-        body.templateName ?? null,
-        body.question ?? null,
+        body.templateName ? String(body.templateName).trim().slice(0, 80) : null,
+        questionText,
         questionList ? JSON.stringify(questionList) : null,
         body.imageUrl ?? null,
         body.acceptedAnswer ?? null,
-        body.keyPoints ? JSON.stringify(body.keyPoints) : null,
+        keyPoints ? JSON.stringify(keyPoints) : null,
         body.stage ?? null,
         body.category ?? null,
-        body.dims !== undefined ? JSON.stringify(this.sanitizeDims(body.dims)) : null,
+        nextDims !== null ? JSON.stringify(nextDims) : null,
       ]
     );
     return { success: true };
+  }
+
+  /** 问题库批量导入（支持 CSV / JSON，同名可跳过或覆盖，新分类自动建档）。 */
+  async batchImportContents(
+    body: { format?: 'json' | 'csv'; content?: string; mode?: 'skip' | 'overwrite' },
+    accountId: number,
+  ) {
+    const raw = String(body?.content || '').trim();
+    if (!raw) throw new BizError(ERR.PARAM, '请粘贴或上传要导入的问题库内容');
+    const format: 'json' | 'csv' =
+      body?.format === 'csv' || (!body?.format && !raw.startsWith('{') && !raw.startsWith('[')) ? 'csv' : 'json';
+    const mode: 'skip' | 'overwrite' = body?.mode === 'overwrite' ? 'overwrite' : 'skip';
+
+    const parsed = format === 'csv' ? parseCsvToQas(raw) : parseJsonToQas(raw);
+    if (!parsed.items.length) {
+      throw new BizError(ERR.PARAM, parsed.errors[0] || '未解析到可导入的问题库条目');
+    }
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    const ensuredCategories = new Set<string>();
+
+    for (const item of parsed.items) {
+      if (!ensuredCategories.has(item.category)) {
+        const catExists = await this.db.one(`SELECT id FROM categories WHERE type = 'qa' AND name = $1`, [item.category]);
+        if (!catExists) {
+          const maxSort = await this.db.one<{ max: number }>(`SELECT COALESCE(max(sort), 0)::int AS max FROM categories WHERE type = 'qa'`);
+          await this.db.query(`INSERT INTO categories (type, name, sort) VALUES ('qa', $1, $2)`, [item.category, (maxSort?.max || 0) + 1]);
+        }
+        ensuredCategories.add(item.category);
+      }
+
+      const existing = await this.db.one<{ id: number }>(
+        `SELECT id FROM buyer_qa WHERE template_name = $1 LIMIT 1`,
+        [item.templateName],
+      );
+      if (existing) {
+        if (mode === 'overwrite') {
+          await this.updateContent(existing.id, {
+            templateName: item.templateName,
+            questionList: item.questionList,
+            keyPoints: item.keyPoints,
+            acceptedAnswer: item.acceptedAnswer || null,
+            stage: item.stage,
+            category: item.category,
+            dims: item.dims || {},
+            redLines: item.redLines || '',
+          });
+          updated += 1;
+        } else {
+          skipped += 1;
+        }
+        continue;
+      }
+
+      await this.createContent(
+        {
+          templateName: item.templateName,
+          questionList: item.questionList,
+          keyPoints: item.keyPoints,
+          acceptedAnswer: item.acceptedAnswer || null,
+          stage: item.stage,
+          category: item.category,
+          dims: item.dims || {},
+          redLines: item.redLines || '',
+        },
+        accountId,
+      );
+      created += 1;
+    }
+
+    return {
+      format,
+      total: parsed.items.length,
+      created,
+      updated,
+      skipped,
+      errors: parsed.errors.slice(0, 20),
+    };
+  }
+
+  /** 问题库导出（支持 CSV / JSON，支持按分类、关键词或勾选 ID 过滤）。 */
+  async exportContents(query: { format?: 'json' | 'csv'; category?: string; keyword?: string; stage?: string; ids?: string }) {
+    const format: 'json' | 'csv' = query.format === 'csv' ? 'csv' : 'json';
+    const where: string[] = ['1=1'];
+    const args: unknown[] = [];
+    if (query.category) {
+      args.push(query.category);
+      where.push(`q.category = $${args.length}`);
+    }
+    if (query.stage) {
+      args.push(query.stage);
+      where.push(`q.stage = $${args.length}`);
+    }
+    if (query.keyword) {
+      args.push(`%${query.keyword}%`);
+      where.push(`(q.template_name ILIKE $${args.length} OR q.question ILIKE $${args.length} OR q.accepted_answer ILIKE $${args.length})`);
+    }
+    if (query.ids) {
+      const idList = query.ids
+        .split(',')
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      if (idList.length) {
+        const placeholders = idList.map((id) => {
+          args.push(id);
+          return `$${args.length}`;
+        });
+        where.push(`q.id IN (${placeholders.join(',')})`);
+      }
+    }
+
+    const rows = await this.db.many<any>(
+      `SELECT q.template_name AS "templateName", q.stage, q.category, q.question_list AS "questionList",
+              q.key_points AS "keyPoints", q.accepted_answer AS "acceptedAnswer", q.dims
+       FROM buyer_qa q
+       WHERE ${where.join(' AND ')}
+       ORDER BY q.id DESC
+       LIMIT 500`,
+      args,
+    );
+
+    const items: PortableQaItem[] = rows.map((row) => ({
+      templateName: row.templateName,
+      stage: row.stage === 'aftersale' ? 'aftersale' : 'presale',
+      category: row.category || '通用',
+      questionList: Array.isArray(row.questionList) ? row.questionList : [],
+      keyPoints: Array.isArray(row.keyPoints) ? row.keyPoints : [],
+      acceptedAnswer: row.acceptedAnswer || '',
+      redLines: row.dims?.['红线雷区'] || '',
+      dims: row.dims || {},
+    }));
+
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = `question-bank-${stamp}.${format}`;
+    const content =
+      format === 'csv'
+        ? serializeQasToCsv(items)
+        : JSON.stringify({ version: '1.0', exportedAt: new Date().toISOString(), count: items.length, items }, null, 2);
+
+    return { format, filename, count: items.length, content };
   }
 
   async removeContents(ids: number[]) {

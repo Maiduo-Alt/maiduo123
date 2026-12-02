@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   Drawer,
+  Dropdown,
   Form,
   Input,
   InputNumber,
@@ -19,11 +20,26 @@ import {
   Tag,
   Timeline,
   Typography,
+  Upload,
   message,
 } from 'antd';
-import { BarChartOutlined, DeleteOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, ShoppingOutlined } from '@ant-design/icons';
+import {
+  AppstoreOutlined,
+  BarChartOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  DownloadOutlined,
+  EditOutlined,
+  PlusOutlined,
+  QuestionCircleOutlined,
+  ReloadOutlined,
+  ShoppingOutlined,
+  UploadOutlined,
+} from '@ant-design/icons';
 import { api } from '../api/client';
 import SemanticGoalBuilder, { semanticQuestionsToRows, semanticRowsToGoalsBySeq } from '../components/SemanticGoalBuilder';
+import ScriptStudioDrawer from '../components/ScriptStudioDrawer';
+import { downloadTextFile } from '../utils/scriptCodec';
 
 /**
  * 把背景 / 咨询内容 / 商品按「分类」分组，供 Select 分组展示。
@@ -62,6 +78,22 @@ export default function Scripts() {
   const [categoryValue, setCategoryValue] = useState<string>('');
   const [categorySaving, setCategorySaving] = useState(false);
   const [detail, setDetail] = useState<any>(null);
+  /** 剧本双视图可视化编排工作台（卡片流 / Markdown / JSON + 实时试跑） */
+  const [studioScript, setStudioScript] = useState<any>(null);
+  /** 内置可复用女装场景模板包弹窗 */
+  const [packsOpen, setPacksOpen] = useState(false);
+  const [packs, setPacks] = useState<any[]>([]);
+  const [packsLoading, setPacksLoading] = useState(false);
+  const [applyingPackId, setApplyingPackId] = useState<string | null>(null);
+  const [packDiversify, setPackDiversify] = useState(false);
+  const [packProductIds, setPackProductIds] = useState<number[]>([]);
+  /** 剧本 JSON / Markdown 导入弹窗 */
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFormat, setImportFormat] = useState<'markdown' | 'json'>('markdown');
+  const [importText, setImportText] = useState('');
+  const [importCategory, setImportCategory] = useState('培训');
+  const [importDiversify, setImportDiversify] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [goalConfigOpen, setGoalConfigOpen] = useState(false);
   const [savingGoals, setSavingGoals] = useState(false);
   const [options, setOptions] = useState<{
@@ -338,6 +370,111 @@ export default function Scripts() {
     setDetail(data);
   };
 
+  const openStudio = async (id: number) => {
+    try {
+      const data = await api<any>(`/scripts/${id}`);
+      setDetail(null);
+      setStudioScript(data);
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  };
+
+  const cloneScript = async (id: number, mode: 'copy' | 'variant') => {
+    try {
+      const res = await api<any>(`/scripts/${id}/clone`, { method: 'POST', body: { mode } });
+      message.success(mode === 'variant' ? `已生成差异化变体：${res.name}` : `已复制剧本：${res.name}`);
+      load({ page: 1 });
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  };
+
+  const openPacksModal = async () => {
+    setPacksOpen(true);
+    setPackProductIds(womenProductIds);
+    setPacksLoading(true);
+    try {
+      const data = await api<any[]>('/scripts/packs');
+      setPacks(Array.isArray(data) ? data : []);
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setPacksLoading(false);
+    }
+  };
+
+  const applyPack = async (packId: string) => {
+    setApplyingPackId(packId);
+    try {
+      const res = await api<any>(`/scripts/packs/${packId}/apply`, {
+        method: 'POST',
+        body: {
+          productIds: packProductIds.length ? packProductIds : undefined,
+          diversify: packDiversify,
+        },
+      });
+      message.success(`已一键套用「${res.packName}」，生成 ${res.total} 套实战剧本`);
+      setPacksOpen(false);
+      load({ page: 1 });
+      loadOptions();
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setApplyingPackId(null);
+    }
+  };
+
+  const exportScripts = async (format: 'json' | 'markdown') => {
+    if (!selectedIds.length) {
+      message.warning('请先在表格中勾选要导出的剧本');
+      return;
+    }
+    try {
+      const res = await api<any>('/scripts/export', {
+        method: 'POST',
+        body: { ids: selectedIds, format },
+      });
+      downloadTextFile(
+        res.filename,
+        res.content,
+        format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8',
+      );
+      message.success(`已导出 ${res.count} 个剧本（${format.toUpperCase()}）`);
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  };
+
+  const submitImportScripts = async () => {
+    if (!importText.trim()) {
+      message.warning('请先粘贴或上传剧本文件内容');
+      return;
+    }
+    setImporting(true);
+    try {
+      const res = await api<any>('/scripts/import', {
+        method: 'POST',
+        body: {
+          format: importFormat,
+          content: importText,
+          category: importCategory || '培训',
+          productIds: womenProductIds.length ? womenProductIds : undefined,
+          diversify: importDiversify,
+        },
+      });
+      message.success(`成功导入 ${res.total} 套可复用剧本`);
+      setImportOpen(false);
+      setImportText('');
+      load({ page: 1 });
+      loadOptions();
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const openGoalConfig = async (scriptId?: number) => {
     try {
       const script = scriptId && scriptId !== detail?.id ? await api<any>(`/scripts/${scriptId}`) : detail;
@@ -424,17 +561,17 @@ export default function Scripts() {
       bordered={false}
       title="剧本列表"
       extra={
-        <Space>
+        <Space wrap size={8}>
           <Input.Search
             placeholder="搜索剧本名称 / 编号"
             allowClear
-            style={{ width: 220 }}
+            style={{ width: 200 }}
             onSearch={(v) => load({ keyword: v, page: 1 })}
           />
           <Select
             allowClear
             placeholder="接待类型"
-            style={{ width: 120 }}
+            style={{ width: 108 }}
             onChange={(v) => load({ stage: v, page: 1 })}
             options={[
               { value: 'presale', label: '售前' },
@@ -446,10 +583,41 @@ export default function Scripts() {
             showSearch
             optionFilterProp="label"
             placeholder="剧本分类"
-            style={{ width: 130 }}
+            style={{ width: 120 }}
             onChange={(v) => load({ category: v, page: 1 })}
             options={(options.scriptCategories || []).map((c: any) => ({ value: c.name, label: c.name }))}
           />
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreateModal('custom')}>
+            快速创建
+          </Button>
+          <Button icon={<AppstoreOutlined />} onClick={openPacksModal}>
+            场景模板包
+          </Button>
+          <Button
+            icon={<UploadOutlined />}
+            onClick={() => {
+              setImportOpen(true);
+              setImportFormat('markdown');
+              setImportCategory('培训');
+              setImportDiversify(false);
+            }}
+          >
+            导入剧本
+          </Button>
+          <Dropdown
+            disabled={!selectedIds.length}
+            menu={{
+              items: [
+                { key: 'json', label: '导出为 JSON 剧本包' },
+                { key: 'markdown', label: '导出为 Markdown 大纲' },
+              ],
+              onClick: ({ key }) => exportScripts(key as 'json' | 'markdown'),
+            }}
+          >
+            <Button icon={<DownloadOutlined />} disabled={!selectedIds.length}>
+              导出{selectedIds.length ? `（${selectedIds.length}）` : ''}
+            </Button>
+          </Dropdown>
           <Button
             disabled={!selectedIds.length}
             onClick={() => {
@@ -457,7 +625,7 @@ export default function Scripts() {
               setCategoryOpen(true);
             }}
           >
-            批量改分类{selectedIds.length ? `（${selectedIds.length}）` : ''}
+            改分类{selectedIds.length ? `（${selectedIds.length}）` : ''}
           </Button>
           <Popconfirm
             title={`确认删除选中的 ${selectedIds.length} 个剧本？`}
@@ -466,12 +634,9 @@ export default function Scripts() {
             disabled={!selectedIds.length}
           >
             <Button danger icon={<DeleteOutlined />} disabled={!selectedIds.length}>
-              批量删除{selectedIds.length ? `（${selectedIds.length}）` : ''}
+              删除{selectedIds.length ? `（${selectedIds.length}）` : ''}
             </Button>
           </Popconfirm>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreateModal('custom')}>
-            快速创建
-          </Button>
           <Button onClick={() => openCreateModal('case')}>
             按案例创建
           </Button>
@@ -485,14 +650,12 @@ export default function Scripts() {
               }
             }}
           >
-            剧本统计
+            统计
           </Button>
           <Button icon={<QuestionCircleOutlined />} onClick={() => setGuideOpen(true)}>
-            使用说明
+            说明
           </Button>
-          <Button icon={<ReloadOutlined />} onClick={() => load()}>
-            刷新
-          </Button>
+          <Button icon={<ReloadOutlined />} onClick={() => load()} />
         </Space>
       }
     >
@@ -514,38 +677,54 @@ export default function Scripts() {
           onChange: (page, pageSize) => load({ page, pageSize }),
         }}
         columns={[
-          { title: '剧本编号', dataIndex: 'scriptNo', width: 170 },
+          { title: '剧本编号', dataIndex: 'scriptNo', width: 160 },
           { title: '剧本名称', dataIndex: 'name', ellipsis: true },
-          { title: '剧本分类', dataIndex: 'category', width: 100, render: (v) => v || '-' },
-          { title: '接待类型', dataIndex: 'stage', width: 100, render: (v) => (v === 'aftersale' ? '售后' : '售前') },
+          { title: '剧本分类', dataIndex: 'category', width: 105, render: (v) => v || '-' },
+          { title: '接待类型', dataIndex: 'stage', width: 80, render: (v) => (v === 'aftersale' ? '售后' : '售前') },
           {
             title: '轮数',
             dataIndex: 'rounds',
-            width: 90,
+            width: 80,
             render: (v: number) => <Tag color="blue">{v} 轮</Tag>,
           },
-          { title: '被练次数', dataIndex: 'practicedCount', width: 90 },
-          { title: '平均分', dataIndex: 'avgScore', width: 90, render: (v) => (v === null ? '-' : Number(v).toFixed(1)) },
+          { title: '被练次数', dataIndex: 'practicedCount', width: 85 },
+          { title: '平均分', dataIndex: 'avgScore', width: 80, render: (v) => (v === null ? '-' : Number(v).toFixed(1)) },
           {
             title: '状态',
             dataIndex: 'status',
-            width: 90,
+            width: 80,
             render: (v) => (v === 1 ? <Tag color="blue">启用</Tag> : <Tag>停用</Tag>),
           },
           {
             title: '操作',
-            width: 220,
+            width: 260,
             render: (_, row: any) => (
               <Space size={0}>
-                <Button type="link" onClick={() => openDetail(row.id)}>
+                <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openStudio(row.id)}>
+                  编辑
+                </Button>
+                <Button type="link" size="small" onClick={() => openDetail(row.id)}>
                   预览
                 </Button>
+                <Dropdown
+                  menu={{
+                    items: [
+                      { key: 'variant', label: '生成差异化变体（换背景+改写）' },
+                      { key: 'copy', label: '原样复制副本' },
+                    ],
+                    onClick: ({ key }) => cloneScript(row.id, key as 'copy' | 'variant'),
+                  }}
+                >
+                  <Button type="link" size="small" icon={<CopyOutlined />}>
+                    克隆
+                  </Button>
+                </Dropdown>
                 <Popconfirm
                   title="确认删除该剧本？"
                   description="删除后不可恢复；历史接待明细不受影响"
                   onConfirm={() => removeScripts([row.id])}
                 >
-                  <Button type="link" danger>
+                  <Button type="link" size="small" danger>
                     删除
                   </Button>
                 </Popconfirm>
@@ -1019,7 +1198,24 @@ export default function Scripts() {
         </Form>
       </Modal>
 
-      <Drawer open={!!detail} title="剧本预览" width={620} onClose={() => setDetail(null)}>
+      <Drawer
+        open={!!detail}
+        title="剧本预览"
+        width={620}
+        onClose={() => setDetail(null)}
+        extra={
+          detail && (
+            <Space>
+              <Button icon={<CopyOutlined />} onClick={() => cloneScript(detail.id, 'variant')}>
+                生成变体
+              </Button>
+              <Button type="primary" icon={<EditOutlined />} onClick={() => openStudio(detail.id)}>
+                进入编排工作台
+              </Button>
+            </Space>
+          )
+        }
+      >
         {detail && (
           <>
             <Typography.Title level={5}>{detail.name}</Typography.Title>
@@ -1043,7 +1239,7 @@ export default function Scripts() {
                 showIcon
                 style={{ marginBottom: 12 }}
                 message="部分自动补充的问题较笼统"
-                description="建议在对应咨询内容中补充具体问题，再重新生成剧本，以便买家的提问更贴合场景。"
+                description="建议在对应咨询内容中补充具体问题，或点击右上角「进入编排工作台」直接编辑改写。"
               />
             )}
             <Timeline
@@ -1057,6 +1253,16 @@ export default function Scripts() {
                     {q.sourceType === 'core' && <Tag color="blue">核心问题</Tag>}
                     {q.sourceType === 'derived' && <Tag color="cyan">衍生追问</Tag>}
                     {q.sourceType === 'optional' && <Tag color="purple">条件触发</Tag>}
+                    {q.needTransfer && <Tag color="orange">需转接主管</Tag>}
+                    {Array.isArray(q.keyPoints) && q.keyPoints.filter((k: string) => k && k !== '有效回应').length > 0 && (
+                      <div style={{ marginTop: 4 }}>
+                        {q.keyPoints.map((kp: string) => (
+                          <Tag key={kp} color="geekblue" style={{ fontSize: 11 }}>
+                            {kp}
+                          </Tag>
+                        ))}
+                      </div>
+                    )}
                     {q.triggerConditions && (
                       <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 4 }}>
                         触发条件：
@@ -1080,6 +1286,268 @@ export default function Scripts() {
           </>
         )}
       </Drawer>
+
+      {/* 双视图剧本可视化编排工作台（卡片流 / Markdown / JSON + 右侧实时试跑） */}
+      <ScriptStudioDrawer
+        open={!!studioScript}
+        script={studioScript}
+        options={{
+          backgrounds: options.backgrounds,
+          products: options.products,
+          styles: options.styles,
+          scriptCategories: options.scriptCategories,
+        }}
+        onClose={() => setStudioScript(null)}
+        onSaved={() => {
+          load();
+          loadOptions();
+        }}
+        onCloned={(newId) => {
+          load({ page: 1 });
+          openStudio(newId);
+        }}
+      />
+
+      {/* 内置可复用女装场景模板包库（借鉴 tau-bench 任务集 + TextUs 课程方案） */}
+      <Modal
+        open={packsOpen}
+        title="可复用女装场景模板包（一键套用）"
+        onCancel={() => !applyingPackId && setPacksOpen(false)}
+        footer={null}
+        width={920}
+        destroyOnClose
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 14 }}
+          message="参考 tau-bench / TextUs 实战范式构建的开箱即用场景包，套用后自动绑定当前店铺女装商品，并可在编排工作台二次修改"
+        />
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+            background: '#fafafa',
+            border: '1px solid #f0f0f0',
+            borderRadius: 8,
+            padding: '10px 12px',
+            marginBottom: 16,
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 260 }}>
+            <div style={{ fontSize: 12, color: '#595959', marginBottom: 4 }}>套用时绑定商品（留空则自动匹配女装上架商品）：</div>
+            <Select
+              mode="multiple"
+              maxTagCount="responsive"
+              style={{ width: '100%' }}
+              value={packProductIds}
+              onChange={(v) => setPackProductIds(v)}
+              placeholder="默认自动匹配上架女装商品"
+              options={groupByCategory(options.products, 'title', 'category')}
+              filterOption={(input, option: any) =>
+                String(option?.searchText || option?.label || '').includes(input.trim().toLowerCase())
+              }
+            />
+          </div>
+          <Space>
+            <Switch checked={packDiversify} onChange={setPackDiversify} />
+            <span style={{ fontSize: 12 }}>套用时自动口语化改写变体（降低相似度）</span>
+          </Space>
+        </div>
+
+        <div className="scenario-pack-grid">
+          {packsLoading ? (
+            <Typography.Text type="secondary">正在加载场景模板包…</Typography.Text>
+          ) : (
+            packs.map((pack) => (
+              <div key={pack.id} className="scenario-pack-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                  <div>
+                    <Space size={6} wrap>
+                      <Typography.Text strong style={{ fontSize: 15 }}>
+                        {pack.name}
+                      </Typography.Text>
+                      <Tag color="blue">{pack.tag}</Tag>
+                      <Tag color={pack.stage === 'aftersale' ? 'orange' : 'green'}>
+                        {pack.stage === 'aftersale' ? '售后抗压' : '售前实战'}
+                      </Tag>
+                      <Tag>{pack.difficulty}</Tag>
+                    </Space>
+                  </div>
+                  <Button
+                    type="primary"
+                    size="small"
+                    loading={applyingPackId === pack.id}
+                    disabled={!!applyingPackId && applyingPackId !== pack.id}
+                    onClick={() => applyPack(pack.id)}
+                  >
+                    一键导入（{pack.scriptCount} 套）
+                  </Button>
+                </div>
+                <Typography.Paragraph type="secondary" style={{ fontSize: 12.5, margin: '8px 0' }}>
+                  {pack.description}
+                </Typography.Paragraph>
+                <Space wrap size={4} style={{ marginBottom: 8 }}>
+                  {(pack.highlights || []).map((h: string) => (
+                    <Tag key={h} style={{ fontSize: 11 }}>
+                      {h}
+                    </Tag>
+                  ))}
+                </Space>
+                <div className="scenario-pack-preview-list">
+                  {(pack.previewScripts || []).map((s: any, idx: number) => (
+                    <div key={`${pack.id}-${idx}`} className="scenario-pack-preview-item">
+                      <span style={{ fontWeight: 500 }}>
+                        {idx + 1}. {s.name}
+                      </span>
+                      <span style={{ color: '#8c8c8c', marginLeft: 6 }}>({s.roundsCount}轮)</span>
+                      <div style={{ color: '#595959', fontSize: 11.5, marginTop: 2 }}>{s.firstQuestion}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </Modal>
+
+      {/* 导入可复用剧本包（支持 JSON / Markdown 文件上传或直接粘贴） */}
+      <Modal
+        open={importOpen}
+        title="导入可复用剧本（Markdown 大纲 / JSON 剧本包）"
+        onCancel={() => !importing && setImportOpen(false)}
+        onOk={submitImportScripts}
+        okText="确认导入"
+        confirmLoading={importing}
+        width={720}
+        destroyOnClose
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+          <Segmented
+            value={importFormat}
+            onChange={(v) => setImportFormat(v as 'markdown' | 'json')}
+            options={[
+              { value: 'markdown', label: 'Markdown 大纲 (.md)' },
+              { value: 'json', label: 'JSON 剧本包 (.json)' },
+            ]}
+          />
+          <Space size={8}>
+            <Upload
+              accept=".md,.markdown,.txt,.json"
+              showUploadList={false}
+              beforeUpload={(file) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const text = String(reader.result || '');
+                  setImportText(text);
+                  if (file.name.endsWith('.json') || text.trim().startsWith('{') || text.trim().startsWith('[')) {
+                    setImportFormat('json');
+                  } else {
+                    setImportFormat('markdown');
+                  }
+                  message.success(`已读取文件：${file.name}`);
+                };
+                reader.readAsText(file, 'utf-8');
+                return false;
+              }}
+            >
+              <Button size="small" icon={<UploadOutlined />}>
+                选择本地文件
+              </Button>
+            </Upload>
+            <Button
+              size="small"
+              onClick={() => {
+                if (importFormat === 'markdown') {
+                  setImportText(`# 售前-梨形身材-连衣裙尺码与遮胯咨询
+- 接待类型: 售前
+- 剧本分类: 女装实战
+- 买家背景: 人群特征：微胖与梨形身材
+- 沟通风格: friendly
+- 适用品类: 女装
+
+## 第1轮 [核心]
+我偏梨形身材假胯宽，这条连衣裙穿上去会不会卡胯紧绷呀？
+- 要点: 版型, 遮胯
+
+## 第2轮 [核心]
+腰细胯宽选尺码，应该优先看腰围还是臀围更准？
+- 要点: 臀围, 尺码
+
+## 第3轮 [衍生追问]
+如果不合适支持换码吗，运费险能抵扣吗？
+- 要点: 换码, 运费险
+- 雷区: 保证一定能退, 剪吊牌也包退`);
+                } else {
+                  setImportText(
+                    JSON.stringify(
+                      {
+                        version: '1.0',
+                        packName: '示例女装剧本包',
+                        scripts: [
+                          {
+                            name: '售前-小个子155-风衣裙长比例咨询',
+                            category: '女装实战',
+                            stage: 'presale',
+                            styleCode: 'friendly',
+                            bgName: '女装人群：小个子155以下',
+                            productCategories: ['女装'],
+                            rounds: [
+                              { seq: 1, sourceType: 'core', question: '我身高155体重90斤，这件穿起来会不会压身高？', keyPoints: ['身高', '比例'] },
+                              { seq: 2, sourceType: 'core', question: 'S码实测长度大概到哪，配平底鞋拖不拖地？', keyPoints: ['长度', '平底'] },
+                              { seq: 3, sourceType: 'derived', question: '如果长度不合适支持七天无理由退换吗？', keyPoints: ['退换', '运费险'] },
+                            ],
+                          },
+                        ],
+                      },
+                      null,
+                      2,
+                    ),
+                  );
+                }
+              }}
+            >
+              填入示例模板
+            </Button>
+          </Space>
+        </div>
+
+        <div style={{ display: 'flex', gap: 12, marginBottom: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Space size={6}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              归入分类：
+            </Typography.Text>
+            <AutoComplete
+              size="small"
+              style={{ width: 150 }}
+              value={importCategory}
+              onChange={setImportCategory}
+              options={(options.scriptCategories || []).map((c: any) => ({ value: c.name }))}
+            />
+          </Space>
+          <Space size={6}>
+            <Switch size="small" checked={importDiversify} onChange={setImportDiversify} />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              导入时自动情境化改写（多套防雷同）
+            </Typography.Text>
+          </Space>
+        </div>
+
+        <Input.TextArea
+          value={importText}
+          onChange={(e) => setImportText(e.target.value)}
+          rows={13}
+          placeholder={
+            importFormat === 'markdown'
+              ? '粘贴 Markdown 剧本大纲（多套剧本可用 --- 分隔），或点右上角「填入示例模板」查看格式'
+              : '粘贴 JSON 剧本包内容，或点右上角「选择本地文件」上传 .json'
+          }
+          style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5 }}
+        />
+      </Modal>
 
       <Modal
         open={goalConfigOpen}
