@@ -459,19 +459,40 @@ export default function RecordDetail() {
       >
         {allDeductions.length ? (
           <div className="report-deductions-grid">
-            {allDeductions.map((item: any) => (
-              <div
-                key={item.key}
-                className="report-deduction-item"
-                onClick={() => jumpToSession(item.sessionId)}
-              >
-                <div className="report-deduction-head">
-                  <Tag style={{ margin: 0 }}>{item.buyer}</Tag>
-                  <Tag color="orange" className="report-deduction-pts">-{item.points} 分</Tag>
+            {allDeductions.map((item: any) => {
+              const reason = String(item.reason || '');
+              const tip = /开场缺少问候语/.test(reason)
+                ? '建议：首句先问候再解答，如“亲亲您好，在的呢～”'
+                : /结束缺少收尾用语/.test(reason)
+                  ? '建议：关闭会话前补一句收尾语，如“感谢支持，有任何问题随时联系我哦，祝您购物愉快！”'
+                  : /连续发送\s*3\s*次/.test(reason)
+                    ? '建议：避免连续复读同一句模板，结合买家具体问题微调措辞'
+                    : /敷衍/.test(reason)
+                      ? '建议：避免仅回“好的/稍等”，请直接给出具体结论或明确核实范围'
+                      : /超时/.test(reason)
+                        ? '建议：双并发下优先回复倒计时更短的窗口，可用 ↑ / ↓ 快捷切换'
+                        : /尚未确认解决/.test(reason)
+                          ? '建议：点击本卡片查看对应轮次，确认回复是否正面覆盖买家的全部子问题'
+                          : null;
+              return (
+                <div
+                  key={item.key}
+                  className="report-deduction-item"
+                  onClick={() => jumpToSession(item.sessionId)}
+                >
+                  <div className="report-deduction-head">
+                    <Tag style={{ margin: 0 }}>{item.buyer}</Tag>
+                    <Tag color="orange" className="report-deduction-pts">-{item.points} 分</Tag>
+                  </div>
+                  <div className="report-deduction-reason">{item.reason}</div>
+                  {tip && (
+                    <div style={{ marginTop: 6, fontSize: 12, color: '#64748b', lineHeight: 1.5 }}>
+                      {tip}
+                    </div>
+                  )}
                 </div>
-                <div className="report-deduction-reason">{item.reason}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本次没有失分项，表现很棒！" />
