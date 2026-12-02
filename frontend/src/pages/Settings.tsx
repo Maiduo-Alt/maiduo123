@@ -417,7 +417,7 @@ export default function Settings() {
         </Row>
         <Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            买家响应等待口径：L1 宽松（超时阈值 ×{params.waitToleranceFactor?.L1 ?? 1.5}），L2～L4 标准（×1）。
+            买家响应等待口径：L1 宽松（超时阈值 ×{params.waitToleranceFactor?.L1 ?? 1.5}），L2 过渡（×{params.waitToleranceFactor?.L2 ?? 1.25}），L3～L4 标准（×1）。
           </Typography.Text>
         </Space>
 

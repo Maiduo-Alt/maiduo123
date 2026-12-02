@@ -756,6 +756,55 @@ it('本地小模型把商品服务标签脑补成客服已回复内容时，后�
   expect(verdict.reason).toContain('不能以商品服务标签替代客服答复');
 });
 
+test.each([
+  [
+    '买家秀在哪里看？\n想提前看看怕踩雷',
+    '亲亲，实物实拍基本无色差，可以在商品详情页下方评价/买家秀专区查看实拍图和视频哦。',
+    true,
+    'media-location',
+  ],
+  [
+    '要不要干洗呢？',
+    '详情页暂未标注特殊机洗说明，为避免变形缩水，建议冷水轻柔手洗，切勿用力拧干，洗后平铺阴凉处晾干。',
+    true,
+    'dry-clean-required',
+  ],
+])('12/02 L2 报告回归（AT20261202-8060）：%s', async (question, reply, resolved, decisionSource) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, history: [{ role: 'buyer', content: question }], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved, decisionSource });
+  expect(mock).not.toHaveBeenCalled();
+});
+
+it('非商品参数类开放问题不向本地小模型传 facts，且净化“未标注商品属性或服务标签”复读', async () => {
+  const mock = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      message: {
+        content: JSON.stringify({
+          resolved: false,
+          reason: '未标注商品属性或服务标签，无法判断是否符合要求',
+          evidence: [],
+        }),
+      },
+      done_reason: 'stop',
+    }),
+  });
+  const verdict = await evaluateWithModels(
+    { question: '走线整齐吗？', reply: '亲，挺好的。', history: [], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  const sentUser = JSON.parse(JSON.parse(mock.mock.calls[0][1].body).messages[1].content);
+  expect(sentUser.facts).toBeUndefined();
+  expect(verdict.reason).not.toContain('未标注商品属性或服务标签');
+});
+
+
 
 
 

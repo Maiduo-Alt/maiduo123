@@ -80,17 +80,17 @@ function assessColorDifference(input: ModelReceptionInput): ModelReceptionResult
 }
 
 function assessMediaLocation(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = stripBuyerQuestionWrapper(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const { reply } = input;
   if (replyIntent(question) !== 'media-location' ||
-      /[\n；;]|[？?].+|还有|以及|并且|发货|尺码|面料|换货|退货|色差/u.test(question) ||
+      /[\n；;]|[？?].+|还有|以及|并且|发货|尺码|面料|换货|退货/u.test(question) ||
       /(?:如果|假如|要是|若).{0,9}有.{0,6}(?:买家秀|视频|实拍|照片)/u.test(reply)) return undefined;
   const assessment = assessAutomaticReply({ question, buyerText: question, keyPoints: [], reply }, 2);
   const evidence = assessment.evidence?.filter((part) =>
     !/不能|看不了|找不到|无法|暂不|没有|不在|不确定|待核实|物流|订单|售后/u.test(part) &&
-    ((/买家秀|晒图|晒单/u.test(question) && /评价|评论|晒图区/u.test(part)) ||
+    ((/买家秀|晒图|晒单/u.test(question) && /评价|评论|晒图区|买家秀/u.test(part)) ||
       (/(?:视频|短片)/u.test(question) && /视频|短片/u.test(part) && /详情|主图|轮播|视频页|商品页/u.test(part)) ||
-      (/图片|照片|实拍(?!视频)/u.test(question) && /图片|照片|实拍(?!视频)/u.test(part) && /详情|主图|轮播|商品页/u.test(part))));
+      (/图片|照片|实拍(?!视频)/u.test(question) && /图片|照片|实拍(?!视频)/u.test(part) && /详情|主图|轮播|商品页|评价|买家秀/u.test(part))));
   if (!assessment.pass || !evidence?.length) return undefined;
   return { provider: 'local', decisionSource: 'media-location', resolved: true,
     reason: '答复说明了所问资源的查看入口', evidence, matchedPoints: [], buyerReply: '' };
@@ -247,7 +247,7 @@ function assessMaterialDetails(input: ModelReceptionInput): ModelReceptionResult
 }
 
 function assessDryCleanRequirement(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = normalizeQuestion(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   if (!/(?:要不要|需不需要|是否需要|用不用|需要|必须|要)(?:专门)?干洗(?:吗|呢|呀|啊|哈|哦)?(?:亲)?$/u.test(question) ||
       /[\n；;？?]|以及|还有|或者|并且|机洗|手洗|水洗|怎么洗/u.test(question) ||
       hasWashInformation(input) || input.history.some(({ content }) =>
@@ -256,8 +256,9 @@ function assessDryCleanRequirement(input: ModelReceptionInput): ModelReceptionRe
 
   const clauses = input.reply.split(/[，,。；;！!\n]|但是|不过/u).map((part) => part.trim()).filter((part) => !!part && !/[？?]/u.test(part));
   const notRequired = /(?:不需要|无需|不用|不必|没(?:有)?必要)(?:专门|进行|去|送)?干洗|^(?:亲)?(?:不需要|不用|不必)(?:的)?(?:亲)?[的哦哈呢呀啊～~\s]*$/u;
+  const handWashAlternative = /(?:建议|可以|直接).{0,6}(?:冷水|温水)?(?:轻柔)?手洗|冷水轻柔手洗|轻柔手洗即可|手洗就可以/u;
   const required = /(?:需要|必须|只能)(?:专门|进行|去|送)?干洗|^(?:亲)?(?:需要|必须)(?:的)?(?:亲)?[的哦哈呢呀啊～~\s]*$/u;
-  const negative = clauses.filter((part) => notRequired.test(part));
+  const negative = clauses.filter((part) => notRequired.test(part) || handWashAlternative.test(part));
   const positive = clauses.filter((part) => required.test(part.replace(notRequired, '').trim()) &&
     !/不一定|不代表|不是|并非|不建议|没说|未说|未标注|没标注|没写|未写|别/u.test(part));
   if ((negative.length > 0) === (positive.length > 0)) return undefined;
@@ -265,14 +266,14 @@ function assessDryCleanRequirement(input: ModelReceptionInput): ModelReceptionRe
   const assessment = assessAutomaticReply({ question: '要不要干洗', buyerText: input.question, keyPoints: [], reply: input.reply }, 2);
   if (!assessment.pass) return undefined;
   return { provider: 'local', decisionSource: 'dry-clean-required', resolved: true,
-    reason: '答复明确说明是否需要干洗', evidence: negative.length ? negative : positive, matchedPoints: [], buyerReply: '' };
+    reason: '答复明确说明是否需要干洗或给出了可水洗/手洗方案', evidence: negative.length ? negative : positive, matchedPoints: [], buyerReply: '' };
 }
 
 function assessMediaAvailable(input: ModelReceptionInput): ModelReceptionResult | undefined {
-  const question = stripBuyerQuestionWrapper(input.question);
+  const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const { reply } = input;
   if (replyIntent(question) !== 'media-available' ||
-      /[\n；;]|[？?].+|还有|以及|并且|发货|尺码|面料|换货|退货|色差/u.test(question) ||
+      /[\n；;]|[？?].+|还有|以及|并且|发货|尺码|面料|换货|退货/u.test(question) ||
       /(?:如果|假如|要是|若).{0,9}有.{0,6}(?:买家秀|视频|实拍|照片)/u.test(reply)) return undefined;
   const assessment = assessAutomaticReply({ question, buyerText: question, keyPoints: [], reply }, 2);
   if (!assessment.pass && assessment.status !== 'pending' && assessment.signal !== 'perfunctory') return undefined;

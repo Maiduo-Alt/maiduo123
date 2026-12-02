@@ -110,7 +110,7 @@ export const DEFAULT_PARAMS: SystemParams = {
   levelTotal: { L1: 10, L2: 10, L3: 10, L4: 10 },
   maxConcurrent: 4,
   levelRounds: [6, 10],
-  waitToleranceFactor: { L1: 1.5, L2: 1, L3: 1, L4: 1 },
+  waitToleranceFactor: { L1: 1.5, L2: 1.25, L3: 1, L4: 1 },
   levelJoinDelaySec: [10, 30],
   questionPushDelaySec: [3, 7],
   highLevelStyleBoost: 1.5,

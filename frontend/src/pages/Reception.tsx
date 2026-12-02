@@ -1864,15 +1864,28 @@ export default function Reception() {
       </div>
 
       <div className="reception-right">
-        {activeSession?.timerMode === 'agent_close' && running && (
-          <Alert
-            type="info"
-            showIcon
-            icon={<ClockCircleOutlined />}
-            style={{ marginBottom: 12 }}
-            message={`问题推送已完成，请整理会话后结束（剩余 ${formatDuration(activeSession.remainSec)}）`}
-          />
-        )}
+        {activeSession?.timerMode === 'agent_close' && running && (() => {
+          const lastAgentMsg = [...activeMessages].reverse().find((m) => m.sender === 'agent');
+          const closingWords: string[] = Array.isArray(systemParams?.closingWords) ? systemParams.closingWords : [];
+          const hasClosing = !!lastAgentMsg && (
+            lastAgentMsg.ruleResult?.judge?.signal === 'closing' ||
+            closingWords.some((w) => w && lastAgentMsg.content.includes(w)) ||
+            /感谢|祝您|随时联系|愉快|不客气|再见|欢迎下次|慢走/u.test(lastAgentMsg.content)
+          );
+          return (
+            <Alert
+              type={hasClosing ? 'success' : 'warning'}
+              showIcon
+              icon={<ClockCircleOutlined />}
+              style={{ marginBottom: 12 }}
+              message={
+                hasClosing
+                  ? `收尾话术已发送，点击「关闭当前会话（Esc）」即可结束（剩余 ${formatDuration(activeSession.remainSec)}）`
+                  : `问题已聊完，建议先发一句收尾祝福语（如“感谢支持，祝您购物愉快！”）再关闭，可避免扣 3 分（剩余 ${formatDuration(activeSession.remainSec)}）`
+              }
+            />
+          );
+        })()}
         {activeSession && !activeSession.timerPausedAt && activeSession.timerMode !== 'agent_close' && activeSession.remainSec <= 30 && running && (
           <Alert
             type="warning"
