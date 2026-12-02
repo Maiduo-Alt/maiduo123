@@ -16,6 +16,7 @@ import { inferCustomerGoal } from '../../domain/conversation-state';
 import {
   AutoBackgroundCandidate,
   buildDistinctScriptName,
+  composeMultiQaSource,
   diversifyScriptQuestionSeq,
   pickAutoBackgroundsForQa,
 } from '../../domain/script-variation';
@@ -942,6 +943,129 @@ export class ScriptsService {
   }
 
   /**
+   * 实时预览「买家咨询背景为基调 + 咨询问题 → 问题剧本」的生成效果（只读不入库）。
+   * 与 batchGenerate 共用同一套组题与背景情境化改写引擎，保证预览与最终生成一致。
+   */
+  async previewCompose(body: {
+    bgIds?: number[];
+    autoMatchBg?: boolean;
+    qaIds?: number[];
+    customQuestions?: string[];
+    composeMode?: 'split' | 'combine';
+    productIds?: number[];
+    stage?: string;
+    styleCode?: string;
+    seed?: number;
+    name?: string;
+  }) {
+    const cleanCustom = (body?.customQuestions || []).map((q) => String(q || '').trim()).filter(Boolean);
+    const qaIds = [...new Set((body?.qaIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!qaIds.length && !cleanCustom.length) {
+      return { preview: null, warnings: ['请先选择问题库或填写自定义咨询问题'] };
+    }
+
+    const qas = qaIds.length
+      ? await this.db.many<ScenarioQa>(
+        `SELECT id, template_name, accepted_answer, stage, category, question_list, key_points
+         FROM buyer_qa WHERE id IN (${qaIds.map((_, i) => `$${i + 1}`).join(',')})`,
+        qaIds,
+      )
+      : [];
+    const qaById = new Map(qas.map((q) => [Number(q.id), q]));
+    const orderedQas = qaIds.map((id) => qaById.get(id)).filter((q): q is ScenarioQa => !!q);
+
+    const composeMode: 'split' | 'combine' = body?.composeMode === 'combine' ? 'combine' : 'split';
+    let targetQa: ScenarioQa;
+    if (composeMode === 'combine' || !orderedQas.length) {
+      const merged = composeMultiQaSource(orderedQas, cleanCustom, 10);
+      targetQa = { id: orderedQas[0]?.id || 0, ...merged };
+    } else if (cleanCustom.length) {
+      const merged = composeMultiQaSource([orderedQas[0]], cleanCustom, 10);
+      targetQa = { id: orderedQas[0].id, ...merged };
+    } else {
+      targetQa = groupScenarioQas([orderedQas[0]])[0] || orderedQas[0];
+    }
+
+    if (!targetQa?.question_list?.length) {
+      return { preview: null, warnings: ['所选咨询内容暂无可用问句'] };
+    }
+
+    const resolvedStage: 'presale' | 'aftersale' =
+      body?.stage === 'aftersale' || body?.stage === 'presale'
+        ? body.stage
+        : targetQa.stage === 'aftersale'
+          ? 'aftersale'
+          : 'presale';
+
+    const bgIds = [...new Set((body?.bgIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    let pickedBg: AutoBackgroundCandidate | undefined;
+    if (bgIds.length) {
+      pickedBg = (await this.db.one<AutoBackgroundCandidate>(
+        `SELECT id, name, description, category FROM buyer_bg WHERE id = $1`,
+        [bgIds[0]],
+      )) || undefined;
+    } else {
+      const allBgs = await this.db.many<AutoBackgroundCandidate>(
+        `SELECT id, name, description, category FROM buyer_bg ORDER BY id`,
+      );
+      pickedBg = pickAutoBackgroundsForQa(
+        { stage: resolvedStage, category: targetQa.category, template_name: targetQa.template_name },
+        allBgs,
+        1,
+        Number(body?.seed) || 20261202,
+      )[0];
+    }
+    if (!pickedBg) {
+      return { preview: null, warnings: ['暂无可用的买家咨询背景'] };
+    }
+
+    const prodIds = [...new Set((body?.productIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    const prodRows = prodIds.length
+      ? await this.db.many<{ id: number; title: string; category: string }>(
+        `SELECT id, title, category FROM products WHERE id IN (${prodIds.map((_, i) => `$${i + 1}`).join(',')})`,
+        prodIds,
+      )
+      : [];
+    const compatibleProd = prodRows.find((p) => isProductCompatibleWithQuestions(p.category || '', targetQa.question_list)) || prodRows[0];
+    const warnings: string[] = [];
+    if (prodRows.length && !prodRows.some((p) => isProductCompatibleWithQuestions(p.category || '', targetQa.question_list))) {
+      warnings.push('当前选中的商品类目与该问题存在品类差异，请检查关联商品选择');
+    }
+
+    const params = await this.settings.getParams();
+    const rawSeq = this.buildSeqFromQa(targetQa, params.levelRounds);
+    const styleCode = body?.styleCode && body.styleCode !== 'auto' ? String(body.styleCode) : 'friendly';
+    const previewSeed = Number(body?.seed) || 20261202;
+    const variedSeq = diversifyScriptQuestionSeq(rawSeq, {
+      bgName: pickedBg.name,
+      bgDescription: pickedBg.description,
+      productTitle: compatibleProd?.title,
+      productCategory: compatibleProd?.category,
+      styleCode,
+      stage: resolvedStage,
+      variantIndex: 0,
+      seed: previewSeed,
+    });
+
+    const usedNames = new Set<string>();
+    const defaultName = buildDistinctScriptName(resolvedStage, pickedBg.name, targetQa.template_name, usedNames, 0);
+    return {
+      preview: {
+        name: String(body?.name || '').trim() || defaultName,
+        bgId: pickedBg.id,
+        bgName: pickedBg.name,
+        bgDescription: pickedBg.description || '',
+        autoMatchedBg: !bgIds.length,
+        stage: resolvedStage,
+        styleCode,
+        productTitle: compatibleProd?.title || '',
+        rounds: variedSeq,
+      },
+      warnings,
+    };
+  }
+
+  /**
    * 删除剧本（2026-10-07 按客户要求）：有接待记录也直接物理删除。
    * 历史会话不受影响——会话的问题/商品快照存在 sessions 自己身上，
    * 《明细》对剧本表是 LEFT JOIN，删除后剧本名显示为空（前端兜底「已删除剧本」）。
@@ -1000,14 +1124,20 @@ export class ScriptsService {
     return { success: true, updated: existing.length, total: unique.length, category: name };
   }
 
-  /** 批量生成：支持手动「背景 × 内容」交叉或自动智能匹配背景，并按背景/商品/风格做场景化改写。 */
+  /** 批量生成：支持「以买家咨询背景为基调 + 叠加咨询问题」融合/批量生成，或智能匹配背景，按背景/商品/风格情境化改写。 */
   async batchGenerate(
     accountId: number,
     body: {
       bgIds?: number[];
       /** 自动智能匹配贴合的买家背景（简化创建流程，无需手工挑背景） */
       autoMatchBg?: boolean;
-      qaIds: number[];
+      qaIds?: number[];
+      /** 可选：临时补充的自定义咨询问句，可与问题库叠加或独立成剧本 */
+      customQuestions?: string[];
+      /** 多条问题库组合方式：split=按背景×问题各自成套（批量扩库），combine=同背景融合成 1 套综合剧本 */
+      composeMode?: 'split' | 'combine';
+      /** 仅生成 1 个剧本时可选的自定义剧本名称 */
+      name?: string;
       productIds: number[];
       stage?: string;
       category?: string;
@@ -1022,9 +1152,13 @@ export class ScriptsService {
   ) {
     const resolvedBodyStage = body.stage === 'auto' ? undefined : (body.stage || 'presale');
     body = { ...body, stage: resolvedBodyStage, category: body.category || '培训', autoSemanticGoals: body.autoSemanticGoals ?? true };
-    const useAutoBg = !!body.autoMatchBg && !body.bgIds?.length;
-    if (!useAutoBg && !body.bgIds?.length) throw new BizError(ERR.PARAM, '请至少选择一个买家咨询背景');
-    if (!body.qaIds?.length) throw new BizError(ERR.PARAM, '请至少选择一个买家咨询内容');
+    const cleanBgIds = [...new Set((body.bgIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    const cleanQaIds = [...new Set((body.qaIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    const cleanCustomQuestions = (body.customQuestions || []).map((q) => String(q || '').trim()).filter(Boolean);
+    const useAutoBg = !!body.autoMatchBg && !cleanBgIds.length;
+
+    if (!useAutoBg && !cleanBgIds.length) throw new BizError(ERR.PARAM, '请至少选择一个买家咨询背景，或开启「智能匹配背景」');
+    if (!cleanQaIds.length && !cleanCustomQuestions.length) throw new BizError(ERR.PARAM, '请至少选择一条问题库内容或输入自定义咨询问题');
     if (!body.productIds?.length) throw new BizError(ERR.PARAM, '请至少关联一个商品');
     // 方案 9.1：下架商品不参与新剧本（批量生成与单个创建共用该校验）
     const sellableCount = await this.db.one<{ count: string }>(
@@ -1035,23 +1169,67 @@ export class ScriptsService {
     if (Number(sellableCount?.count || 0) !== body.productIds.length) {
       throw new BizError(ERR.PARAM, '所选商品中包含已下架商品，请重新选择');
     }
+    if (body.category) await this.ensureScriptCategory(body.category);
     const params = await this.settings.getParams();
 
-    const bgs: AutoBackgroundCandidate[] = useAutoBg
+    const rawBgs: AutoBackgroundCandidate[] = useAutoBg
       ? await this.db.many<AutoBackgroundCandidate>(
         `SELECT id, name, description, category FROM buyer_bg ORDER BY id`
       )
       : await this.db.many<AutoBackgroundCandidate>(
-        `SELECT id, name, description, category FROM buyer_bg WHERE id IN (${body.bgIds!.map((_, i) => `$${i + 1}`).join(',')})`,
-        body.bgIds!
+        `SELECT id, name, description, category FROM buyer_bg WHERE id IN (${cleanBgIds.map((_, i) => `$${i + 1}`).join(',')})`,
+        cleanBgIds
       );
-    const qaPlaceholders = body.qaIds.map((_, i) => `$${i + 1}`).join(',');
-    const qas = await this.db.many<ScenarioQa>(
-      `SELECT id, template_name, accepted_answer, stage, category, question_list, key_points FROM buyer_qa WHERE id IN (${qaPlaceholders})`,
-      body.qaIds
-    );
-    if (!bgs.length || !qas.length) throw new BizError(ERR.PARAM, '所选素材不存在');
-    const scenarioQas = groupScenarioQas(qas);
+    // 保持用户勾选的背景顺序，确保预览与生成顺序一致
+    const bgById = new Map(rawBgs.map((b) => [Number(b.id), b]));
+    const bgs = useAutoBg ? rawBgs : cleanBgIds.map((id) => bgById.get(id)).filter((b): b is AutoBackgroundCandidate => !!b);
+
+    const rawQas = cleanQaIds.length
+      ? await this.db.many<ScenarioQa>(
+        `SELECT id, template_name, accepted_answer, stage, category, question_list, key_points FROM buyer_qa WHERE id IN (${cleanQaIds.map((_, i) => `$${i + 1}`).join(',')})`,
+        cleanQaIds
+      )
+      : [];
+    const qaById = new Map(rawQas.map((q) => [Number(q.id), q]));
+    const orderedQas = cleanQaIds.map((id) => qaById.get(id)).filter((q): q is ScenarioQa => !!q);
+    if (!bgs.length) throw new BizError(ERR.PARAM, '所选买家咨询背景不存在');
+    if (cleanQaIds.length && !orderedQas.length && !cleanCustomQuestions.length) {
+      throw new BizError(ERR.PARAM, '所选咨询内容不存在');
+    }
+
+    const composeMode: 'split' | 'combine' = body.composeMode === 'combine' ? 'combine' : 'split';
+    let scenarioQas: ScenarioQa[];
+
+    if (!orderedQas.length && cleanCustomQuestions.length) {
+      // 纯自定义问句：自动沉淀成一条问题库条目，保证外键完整且后续可复用
+      const merged = composeMultiQaSource([], cleanCustomQuestions, 10);
+      const insertedQa = await this.db.one<{ id: number }>(
+        `INSERT INTO buyer_qa (template_name, question, question_list, accepted_answer, key_points, stage, category, created_by)
+         VALUES ($1,$2,$3::jsonb,$4,$5::jsonb,$6,$7,$8) RETURNING id`,
+        [
+          merged.template_name,
+          merged.question_list.join('；').slice(0, 1000),
+          JSON.stringify(merged.question_list),
+          merged.accepted_answer || null,
+          JSON.stringify(merged.key_points),
+          resolvedBodyStage || merged.stage,
+          merged.category,
+          accountId,
+        ],
+      );
+      scenarioQas = [{ id: insertedQa!.id, ...merged }];
+    } else if (composeMode === 'combine') {
+      const merged = composeMultiQaSource(orderedQas, cleanCustomQuestions, 10);
+      scenarioQas = [{ id: orderedQas[0].id, ...merged }];
+    } else if (cleanCustomQuestions.length) {
+      scenarioQas = groupScenarioQas(orderedQas).map((qa) => {
+        const merged = composeMultiQaSource([qa], cleanCustomQuestions, 10);
+        return { id: qa.id, ...merged };
+      });
+    } else {
+      scenarioQas = groupScenarioQas(orderedQas);
+    }
+
     if (!scenarioQas.length) throw new BizError(ERR.PARAM, '所选咨询内容没有可用问题');
     const rawScriptCount = body.scriptCount === undefined ? 1 : Number(body.scriptCount);
     if (!Number.isInteger(rawScriptCount) || rawScriptCount < 1 || rawScriptCount > 200) {
@@ -1186,7 +1364,7 @@ export class ScriptsService {
         [pairs.length, accountId ?? null]
       );
       const taskId = task!.id;
-      void this.runBatchTask(taskId, { bgs, qas, pairs, styleMap, styleSeq, scriptNos, rounds: params.levelRounds, body });
+      void this.runBatchTask(taskId, { bgs, qas: scenarioQas, pairs, styleMap, styleSeq, scriptNos, rounds: params.levelRounds, body });
       return { async: true, taskId, total: pairs.length, threshold };
     }
 
@@ -1270,6 +1448,7 @@ export class ScriptsService {
       productIds: number[];
       stage?: string;
       category?: string;
+      name?: string;
       autoSemanticGoals?: boolean;
       semanticGoalsBySeq?: Record<string, any[]>;
       seed?: number;
@@ -1306,7 +1485,8 @@ export class ScriptsService {
         : baseQuestionSeq,
       body.semanticGoalsBySeq
     );
-    const name = buildDistinctScriptName(resolvedStage, pair.bg.name, pair.qa.template_name, usedNames, pair.variantIndex ?? index);
+    const customSingleName = scriptNos.length === 1 && body.name ? String(body.name).trim().slice(0, 150) : '';
+    const name = customSingleName || buildDistinctScriptName(resolvedStage, pair.bg.name, pair.qa.template_name, usedNames, pair.variantIndex ?? index);
     const scriptNo = scriptNos[index];
     /**
      * 客户 2026-10-03：商品参与组合后，每个剧本关联它自己那一个商品；

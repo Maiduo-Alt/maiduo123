@@ -186,6 +186,83 @@ const PERSONA_FRAMINGS: PersonaFraming[] = [
     followUpLeads: ['再直接问下，', '顺便确认，', '还有，'],
     duplicateCheck: /直接问|直说/u,
   },
+  {
+    pattern: /长辈|父母/u,
+    presaleOpeners: ['想买来送给家里长辈穿，比较看重舒服得体，', '打算挑件送给妈妈/长辈的礼物，先帮我确认下，'],
+    aftersaleOpeners: ['本来买来送长辈的，收到发现不太合适，', '给家里人买的刚拆开有点情况，'],
+    followUpLeads: ['顺便替长辈确认下，', '还有礼盒和尺码这块，', '再问下，'],
+    duplicateCheck: /长辈|父母|妈妈/u,
+  },
+  {
+    pattern: /恋人|闺蜜|送礼|礼物/u,
+    presaleOpeners: ['打算买来送闺蜜当礼物，比较看重颜值和质感，', '想挑件送人有仪式感的款式，先了解下，'],
+    aftersaleOpeners: ['这件本来准备送人的，收到发现有点小状况，', '买来送礼的刚拆包检查不太满意，'],
+    followUpLeads: ['顺便问下送礼这块，', '还有包装细节再确认下，', '再多问一句，'],
+    duplicateCheck: /闺蜜|送礼|送人|礼物/u,
+  },
+  {
+    pattern: /品牌偏好|知名品牌/u,
+    presaleOpeners: ['平时买衣服比较认品质和售后保障，先核实下，', '看中你们店口碑不错，想把细节确认清楚，'],
+    aftersaleOpeners: ['冲着品质口碑在你们家买的，收到有点落差，', '平时挺信任你们家品质的，这次遇到点问题，'],
+    followUpLeads: ['再核实下品质这块，', '顺便确认下售后保障，', '还有一点想问下，'],
+    duplicateCheck: /品牌|口碑/u,
+  },
+  {
+    pattern: /居家/u,
+    presaleOpeners: ['主要想买来平时居家或者楼下散步穿，舒服最重要，', '想挑件在家穿轻松自在、好洗好打理的，'],
+    aftersaleOpeners: ['本来买来日常居家穿的，刚收到试了下不太舒服，'],
+    followUpLeads: ['顺便问下日常洗护，', '还有穿着舒适度这块，', '再确认下，'],
+    duplicateCheck: /居家|在家穿/u,
+  },
+  {
+    pattern: /运动|健身/u,
+    presaleOpeners: ['打算平时散步或者轻运动的时候穿，在意透气不闷汗，', '想要活动方便、弹性好一点的款式，先问下，'],
+    aftersaleOpeners: ['买来活动穿着的，刚试穿感觉不太顺手，'],
+    followUpLeads: ['顺便问下弹性活动度，', '还有透气这块再确认下，', '再问一句，'],
+    duplicateCheck: /运动|健身|闷汗/u,
+  },
+  {
+    pattern: /第一次网购|新手/u,
+    presaleOpeners: ['我平时很少在网上买衣服，不太懂怎么挑，麻烦帮我看下，', '第一次网购这类款式有点拿不准，想先问清楚，'],
+    aftersaleOpeners: ['我不太熟悉线上售后流程，刚收到发现有点不合适，'],
+    followUpLeads: ['不好意思再多问一句，', '顺便麻烦教我确认下，', '还有一点不太懂，'],
+    duplicateCheck: /第一次网购|很少在网上买|不太懂/u,
+  },
+  {
+    pattern: /老买家|熟客/u,
+    presaleOpeners: ['老顾客回购啦，废话不多说直接确认几个关键点，', '之前在你们家买过，这款先核实下细节，'],
+    aftersaleOpeners: ['在你们家买过好几次了，这单刚收到遇到点情况，'],
+    followUpLeads: ['顺便再确认下，', '还有一点直接说下，', '再核实一句，'],
+    duplicateCheck: /老顾客|熟客|买过好几次/u,
+  },
+  {
+    pattern: /价格敏感|等优惠/u,
+    presaleOpeners: ['关注这款好一阵了，想看看现在入手划不划算，', '准备趁活动下单，先确认下细节和优惠，'],
+    aftersaleOpeners: ['蹲活动下单的，结果收到货发现有点问题，'],
+    followUpLeads: ['顺便问下性价比这块，', '还有一点想提前确认，', '再问一句，'],
+    duplicateCheck: /蹲活动|划不划算|关注这款/u,
+  },
+  {
+    pattern: /急躁|易怒/u,
+    presaleOpeners: ['别发套话，直接把我要问的说清楚，', '我脾气比较急，赶紧如实告诉我，'],
+    aftersaleOpeners: ['真无语了，刚收到货就出状况，你们赶紧给个说法，', '买个衣服这么折腾人，现在到底怎么解决，'],
+    followUpLeads: ['还有，别敷衍，', '顺便把这个也说清楚，', '再问一遍，'],
+    duplicateCheck: /给个说法|别发套话|真无语/u,
+  },
+  {
+    pattern: /已收到货不满意|不满意/u,
+    presaleOpeners: ['之前买衣服踩过几次雷，这次下单前一定要问透，', '怕收到实物失望，先逐项确认清楚，'],
+    aftersaleOpeners: ['刚拆开试穿完实在不太满意，跟想象中差距挺大，', '实物收到看了下不太符合预期，想问下怎么处理，'],
+    followUpLeads: ['还有一点我也很在意，', '顺便问清楚，', '再确认一下，'],
+    duplicateCheck: /不太满意|差距挺大|踩过.*雷/u,
+  },
+  {
+    pattern: /包裹破损|少件|破损/u,
+    presaleOpeners: ['之前收快递遇到过破损少件，想先确认下包装和发货，', '麻烦先确认下发货质检这块，'],
+    aftersaleOpeners: ['刚签收拆开包裹发现外袋破了还差点少件，这怎么算，', '收到包裹发现有破损异常，麻烦赶紧核实处理，'],
+    followUpLeads: ['那接下来具体怎么处理，', '顺便确认下补偿和时效，', '还有，'],
+    duplicateCheck: /包裹.*破|少件/u,
+  },
 ];
 
 const GENERIC_PRESALE_OPENERS = [
@@ -442,6 +519,40 @@ function findPersona(bgText: string): PersonaFraming | null {
   return null;
 }
 
+/**
+ * 当管理员在素材库新建了自定义买家背景（未命中内置人设词典）时，
+ * 直接抽取该背景的名称与需求描述作为剧本开场与追问基调，确保任意自定义背景都能“带入情境”。
+ */
+export function buildDynamicPersonaFromBackground(bgName: string, bgDescription: string): PersonaFraming | null {
+  const shortName = String(bgName || '')
+    .replace(/^[^：:]{1,8}[：:]/u, '')
+    .trim();
+  if (!shortName || shortName.length < 2 || /^(?:通用|默认|案例回流|常规买家)$/u.test(shortName)) {
+    return null;
+  }
+  const descParts = String(bgDescription || '')
+    .replace(/^(?:需求|背景|关注点|痛点)[：:]/u, '')
+    .split(/[、，,；;。]+/u)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2 && s.length <= 16)
+    .slice(0, 2);
+  const needClause = descParts.length ? `，比较看重${descParts.join('和')}` : '';
+  const escaped = shortName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return {
+    pattern: new RegExp(escaped, 'u'),
+    presaleOpeners: [
+      `我是${shortName}的需求${needClause}，下单前想先确认下，`,
+      `平时偏重${shortName}${needClause}，麻烦帮我看下，`,
+    ],
+    aftersaleOpeners: [
+      `本来是按${shortName}买的${needClause}，刚收到试了下有点不太合预期，`,
+      `我这边是${shortName}的场景，刚拆开遇到点情况，想问下，`,
+    ],
+    followUpLeads: ['顺便结合我这个需求确认下，', '还有一点比较在意，', '再多问一句，'],
+    duplicateCheck: new RegExp(escaped, 'u'),
+  };
+}
+
 function normalizePunctuation(text: string): string {
   return text
     .replace(/([，,]){2,}/gu, '，')
@@ -485,7 +596,7 @@ export function diversifyScriptQuestionSeq(
     working = [first, ...rotated].map((item, idx) => ({ ...item, seq: idx + 1 }));
   }
 
-  const persona = findPersona(bgText);
+  const persona = findPersona(bgText) || buildDynamicPersonaFromBackground(bgName, bgDescription);
 
   return working.map((item, idx) => {
     const raw = String(item.question || '').trim();
@@ -638,3 +749,112 @@ export function buildDistinctScriptName(
   usedNames.add(fallback);
   return fallback;
 }
+
+export interface ComposableQaSource {
+  id?: number;
+  template_name: string;
+  accepted_answer?: string | null;
+  stage?: string | null;
+  category?: string | null;
+  question_list: string[];
+  key_points: string[][];
+}
+
+/**
+ * 将多条咨询问题模板与可选的临时自定义问句，在同一个「买家咨询背景基调」下融合成一套连贯多轮问题源。
+ * - 自动去重相同问句；
+ * - 若勾选的模板过多导致总轮次超过 maxRounds（默认 10 轮），按轮询均衡抽取各主题的核心问句，避免单套剧本过长。
+ */
+export function composeMultiQaSource(
+  qas: ComposableQaSource[],
+  customQuestions: string[] = [],
+  maxRounds = 10,
+): {
+  template_name: string;
+  accepted_answer: string;
+  stage: 'presale' | 'aftersale';
+  category: string;
+  question_list: string[];
+  key_points: string[][];
+} {
+  const cleanCustom = (customQuestions || [])
+    .map((q) => String(q || '').trim())
+    .filter(Boolean);
+  const validQas = (qas || []).filter((q) => Array.isArray(q.question_list) && q.question_list.length > 0);
+  const seen = new Set<string>();
+  const question_list: string[] = [];
+  const key_points: string[][] = [];
+
+  const pushUnique = (q: string, kps?: string[]) => {
+    const clean = String(q || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    question_list.push(clean);
+    const normKps = Array.isArray(kps) && kps.length ? kps.map((k) => String(k || '').trim()).filter(Boolean) : ['有效回应'];
+    key_points.push(normKps.length ? normKps : ['有效回应']);
+  };
+
+  const totalQaQuestions = validQas.reduce((sum, qa) => sum + qa.question_list.length, 0);
+  const qaBudget = Math.max(1, maxRounds - Math.min(cleanCustom.length, 4));
+
+  if (totalQaQuestions <= qaBudget) {
+    for (const qa of validQas) {
+      qa.question_list.forEach((q, idx) => pushUnique(q, qa.key_points?.[idx]));
+    }
+  } else if (validQas.length > 0) {
+    // 均衡轮询抽取，保证每个选中的咨询主题至少贡献靠前的核心问题
+    const maxLen = Math.max(...validQas.map((qa) => qa.question_list.length));
+    for (let roundIdx = 0; roundIdx < maxLen && question_list.length < qaBudget; roundIdx += 1) {
+      for (const qa of validQas) {
+        if (question_list.length >= qaBudget) break;
+        if (roundIdx < qa.question_list.length) {
+          pushUnique(qa.question_list[roundIdx], qa.key_points?.[roundIdx]);
+        }
+      }
+    }
+  }
+
+  for (const cq of cleanCustom) {
+    if (question_list.length >= maxRounds) break;
+    pushUnique(cq, ['有效回应']);
+  }
+
+  const shortTopic = (name: string) =>
+    String(name || '')
+      .replace(/^(?:女装咨询|女装售后|女装专项|咨询|售后)[-－—：:\s]*/u, '')
+      .trim() || name;
+
+  let template_name = '自定义咨询剧本';
+  if (validQas.length === 1) {
+    template_name = cleanCustom.length ? `${validQas[0].template_name}+补充追问` : validQas[0].template_name;
+  } else if (validQas.length > 1) {
+    const head = validQas.slice(0, 2).map((q) => shortTopic(q.template_name)).join('+');
+    template_name = validQas.length > 2 ? `${head}等${validQas.length}项综合咨询` : `${head}综合咨询`;
+  } else if (cleanCustom.length) {
+    template_name = cleanCustom[0].replace(/[？?！!。]+$/u, '').slice(0, 20);
+  }
+
+  const stage: 'presale' | 'aftersale' =
+    validQas.some((q) => q.stage === 'aftersale') ||
+    cleanCustom.some((q) => /退货|退款|换货|补发|破损|少件|发错|开线|脱线|瑕疵|污渍|质量问题|投诉|赔偿|差评|售后/u.test(q))
+      ? 'aftersale'
+      : 'presale';
+
+  const accepted_answer = validQas
+    .map((q) => String(q.accepted_answer || '').trim())
+    .filter(Boolean)
+    .slice(0, 3)
+    .join('；');
+
+  const category = validQas.find((q) => q.category === '女装专项')?.category || validQas[0]?.category || '女装专项';
+
+  return {
+    template_name: template_name.slice(0, 80),
+    accepted_answer,
+    stage,
+    category,
+    question_list,
+    key_points,
+  };
+}
+

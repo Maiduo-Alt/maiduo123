@@ -2595,3 +2595,56 @@ body {
   }
 }
 
+/* 以买家背景为基调 + 咨询问题 -> 生成剧本弹窗 */
+.script-compose-step {
+  background: #fafbfd;
+  border: 1px solid var(--fx-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.script-compose-step-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.script-bg-tone-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f0f6ff;
+  border: 1px solid #d6e4ff;
+}
+
+.script-compose-preview {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f6ffed;
+  border: 1px solid #b7eb8f;
+  margin-bottom: 8px;
+}
+
+.script-compose-preview-rounds {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.script-compose-preview-round {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid #e6f4ea;
+  line-height: 1.5;
+}
+
+

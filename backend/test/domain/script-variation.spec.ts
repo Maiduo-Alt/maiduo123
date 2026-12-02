@@ -3,6 +3,8 @@ import { isProductCompatibleWithQuestions } from '../../src/domain/product-consi
 import { buildQuestionSeq } from '../../src/domain/question-seq';
 import {
   buildDistinctScriptName,
+  buildDynamicPersonaFromBackground,
+  composeMultiQaSource,
   diversifyScriptQuestionSeq,
   extractGarmentPhrase,
   pickAutoBackgroundsForQa,
@@ -135,4 +137,72 @@ describe('女装系统问题库扩充与场景差异化改写', () => {
     expect(n1).toBe('售前-小个子155以下-女装咨询-小个子穿衣比例与压身高');
     expect(new Set([n1, n2, n3]).size).toBe(3);
   });
+
+  it('自定义买家背景与全部内置背景均能作为对话基调融入生成剧本，且保持品类一致性', () => {
+    const qa = QAS.find((q) => q.template_name === '咨询缩水与能否机洗')!;
+    const baseSeq = buildQuestionSeq(
+      { question_list: qa.question_list, key_points: qa.key_points, stage: qa.stage },
+      [3, 6],
+    );
+    const dress = womensProducts.find((p) => p.title.includes('连衣裙'))!;
+
+    // 自定义背景（不在内置词典中）也应将背景名称与核心需求带入首轮基调
+    const dynamicPersona = buildDynamicPersonaFromBackground('使用场景：婚礼伴娘礼服', '需求：端庄得体、方便走动');
+    expect(dynamicPersona).toBeTruthy();
+    const customVaried = diversifyScriptQuestionSeq(baseSeq, {
+      bgName: '使用场景：婚礼伴娘礼服',
+      bgDescription: '需求：端庄得体、方便走动',
+      productTitle: dress.title,
+      productCategory: '女装',
+      styleCode: 'friendly',
+      stage: 'presale',
+      variantIndex: 0,
+      seed: 9981,
+    });
+    expect(customVaried[0].question).toContain('婚礼伴娘礼服');
+    expect(customVaried[0].question).not.toContain('另外');
+    expect(isProductCompatibleWithQuestions('女装', customVaried.map((q) => q.question))).toBe(true);
+
+    // 覆盖所有 38 个内置背景，验证均不会产生冲突或非法问句
+    for (let i = 0; i < BACKGROUNDS.length; i += 1) {
+      const bg = BACKGROUNDS[i];
+      const varied = diversifyScriptQuestionSeq(baseSeq, {
+        bgName: bg.name,
+        bgDescription: bg.description,
+        productTitle: dress.title,
+        productCategory: '女装',
+        styleCode: 'friendly',
+        stage: bg.category === '售后反馈相关' ? 'aftersale' : 'presale',
+        variantIndex: 0,
+        seed: 5000 + i,
+      });
+      expect(varied[0].question).not.toContain('另外');
+      expect(isProductCompatibleWithQuestions('女装', varied.map((q) => q.question))).toBe(true);
+    }
+  });
+
+  it('同背景融合多条咨询问题与自定义问句时去重保序并生成综合剧本源', () => {
+    const qaA = QAS.find((q) => q.template_name === '咨询商品尺码选择')!;
+    const qaB = QAS.find((q) => q.template_name === '咨询缩水与能否机洗')!;
+    const composed = composeMultiQaSource(
+      [
+        { ...qaA, id: 1 },
+        { ...qaB, id: 2 },
+      ],
+      ['如果收到试穿不合适，运费险够抵扣寄回运费吗？'],
+      10,
+    );
+    expect(composed.stage).toBe('presale');
+    expect(composed.question_list.length).toBe(qaA.question_list.length + qaB.question_list.length + 1);
+    expect(composed.key_points.length).toBe(composed.question_list.length);
+    expect(composed.question_list[composed.question_list.length - 1]).toContain('运费险');
+    expect(composed.template_name).toContain('综合咨询');
+
+    // 纯自定义售后问句可独立构造成完整问题源并自动识别阶段
+    const customOnly = composeMultiQaSource([], ['收到衣服领口开线了怎么处理？', '可以补发一件新的吗？']);
+    expect(customOnly.stage).toBe('aftersale');
+    expect(customOnly.question_list).toHaveLength(2);
+    expect(customOnly.key_points).toHaveLength(2);
+  });
 });
+
