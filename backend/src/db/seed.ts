@@ -19,6 +19,7 @@ import {
 import { buildQuestionSeq } from '../domain/question-seq';
 import { isProductCompatibleWithQuestions } from '../domain/product-consistency';
 import { extractVariables } from '../domain/phrase-vars';
+import { buildDistinctScriptName, diversifyScriptQuestionSeq } from '../domain/script-variation';
 
 export async function runSeed(db: DbService): Promise<{ products: number; backgrounds: number; contents: number; scripts: number }> {
   await runMigrations(db);
@@ -112,7 +113,7 @@ export async function runSeed(db: DbService): Promise<{ products: number; backgr
       [p.product_no, p.title, '', p.price, p.stock, JSON.stringify(p.skus), JSON.stringify(p.services), JSON.stringify(p.scenes), p.category]
     );
   }
-  const productRows = await db.many<{ id: number; category: string }>(`SELECT id, category FROM products ORDER BY id`);
+  const productRows = await db.many<{ id: number; title: string; category: string }>(`SELECT id, title, category FROM products ORDER BY id`);
 
   // 买家咨询背景 / 内容
   for (const bg of BACKGROUNDS) {
@@ -131,7 +132,7 @@ export async function runSeed(db: DbService): Promise<{ products: number; backgr
   }
 
   // 剧本：在剧本范围内按「内容 × 变体」生成，买家背景与商品轮转挑选，风格按占比分配
-  const bgRows = await db.many<{ id: number; name: string }>(`SELECT id, name FROM buyer_bg ORDER BY id`);
+  const bgRows = await db.many<{ id: number; name: string; description: string }>(`SELECT id, name, description FROM buyer_bg ORDER BY id`);
   const qaRows = await db.many<{ id: number; template_name: string; stage: string; question_list: string[]; key_points: string[][] }>(
     `SELECT id, template_name, stage, question_list, key_points FROM buyer_qa ORDER BY id`
   );
@@ -144,7 +145,12 @@ export async function runSeed(db: DbService): Promise<{ products: number; backgr
     // 且各背景被用到的次数大体均衡。剧本总数只随内容量线性增长。
     const scopeProducts = productRows.filter((p) => isScriptInScope(p.category));
     const variants = Math.min(SCRIPT_VARIANTS_PER_CONTENT, scopeProducts.length);
-    const scopedPairs: { bg: { id: number; name: string }; qa: typeof qaRows[number]; productId: number }[] = [];
+    const scopedPairs: {
+      bg: { id: number; name: string; description: string };
+      qa: typeof qaRows[number];
+      product: { id: number; title: string; category: string };
+      variantIndex: number;
+    }[] = [];
     // 手册首选回归场景必须能在内置种子中直接复现。
     const craftDurabilityBg = bgRows.find((bg) => bg.name === '关注点：耐穿与打理成本') || null;
     /** 客户 2026-10-03：一条内容都没有兼容商品时跳过，并记下来（不允许把不匹配的商品配给内容）。 */
@@ -171,7 +177,8 @@ export async function runSeed(db: DbService): Promise<{ products: number; backgr
               ? craftDurabilityBg
               : bgRows[cursor % bgRows.length],
           qa: qaRows[c],
-          productId: compatibleProducts[cursor % compatibleProducts.length].id,
+          product: compatibleProducts[cursor % compatibleProducts.length],
+          variantIndex: k,
         });
       }
     }
@@ -184,12 +191,13 @@ export async function runSeed(db: DbService): Promise<{ products: number; backgr
 
     const ratios = normalizeRatios(styleRows.map((s) => ({ code: s.code, ratio: Number(s.ratio) })));
     const styleSeq = allocateStyles(ratios, scopedPairs.length, createRng(20261001));
+    const usedNames = new Set<string>();
 
     let index = 0;
     for (const pair of scopedPairs) {
       const styleCode = styleSeq[index] || 'friendly';
       const style = styleByCode.get(styleCode);
-      const seq = buildQuestionSeq(
+      const rawSeq = buildQuestionSeq(
         {
           question_list: pair.qa.question_list as unknown as string[],
           key_points: pair.qa.key_points as unknown as string[][],
@@ -198,16 +206,22 @@ export async function runSeed(db: DbService): Promise<{ products: number; backgr
         },
         DEFAULT_PARAMS.levelRounds
       );
-      const stageName = pair.qa.stage === 'aftersale' ? '售后' : '售前';
-      // 背景名形如「使用场景：出差/旅行/外出」，取冒号后的部分做简称：
-      // 前 8 条背景里有大量相同前缀（如 8 条「使用场景：」），取前缀会导致剧本重名。
-      const bgShort = pair.bg.name.replace(/^[^：:]*[：:]/, '');
-      const name = `${stageName}-${bgShort}-${pair.qa.template_name}`;
+      const seq = diversifyScriptQuestionSeq(rawSeq, {
+        bgName: pair.bg.name,
+        bgDescription: pair.bg.description,
+        productTitle: pair.product.title,
+        productCategory: pair.product.category,
+        styleCode,
+        stage: pair.qa.stage,
+        variantIndex: pair.variantIndex,
+        seed: 20261001 + index * 104729,
+      });
+      const name = buildDistinctScriptName(pair.qa.stage, pair.bg.name, pair.qa.template_name, usedNames, pair.variantIndex);
       const scriptNo = `SC20261001-${String(index + 1).padStart(4, '0')}`;
       await db.query(
         `INSERT INTO scripts (script_no, name, category, stage, bg_id, qa_id, style_id, product_ids, question_seq, status, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,1,1) ON CONFLICT (script_no) DO NOTHING`,
-        [scriptNo, name, '培训', pair.qa.stage, pair.bg.id, pair.qa.id, style.id, JSON.stringify([pair.productId]), JSON.stringify(seq)]
+        [scriptNo, name, '培训', pair.qa.stage, pair.bg.id, pair.qa.id, style.id, JSON.stringify([pair.product.id]), JSON.stringify(seq)]
       );
       createdScripts += 1;
       index += 1;

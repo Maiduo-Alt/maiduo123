@@ -12,6 +12,12 @@ import { BUILTIN_QA_BY_NAME } from '../../db/seed-content';
 import { isProductCompatibleWithQuestions, questionCategoryRule } from '../../domain/product-consistency';
 import { buildConversationPlan, generateSemanticGoals, inferGeneratedCustomerGoal } from '../../domain/semantic-goal-generator';
 import { inferCustomerGoal } from '../../domain/conversation-state';
+import {
+  AutoBackgroundCandidate,
+  buildDistinctScriptName,
+  diversifyScriptQuestionSeq,
+  pickAutoBackgroundsForQa,
+} from '../../domain/script-variation';
 
 /** 案例回流统一使用的背景名（方案 F3-07）。 */
 const CASE_BACKGROUND_NAME = '案例回流';
@@ -21,6 +27,7 @@ type ScenarioQa = {
   template_name: string;
   accepted_answer?: string | null;
   stage: string;
+  category?: string | null;
   question_list: string[];
   key_points: string[][];
 };
@@ -55,6 +62,7 @@ function groupScenarioQas(qas: ScenarioQa[]): ScenarioQa[] {
         template_name: qa.template_name,
         accepted_answer: qa.accepted_answer,
         stage: qa.stage,
+        category: qa.category,
         question_list: questionList,
         key_points: keyPoints,
       };
@@ -263,31 +271,71 @@ export class ScriptsService {
   }
 
   async create(body: any, accountId: number) {
-    body = { ...body, stage: body.stage || 'presale', category: body.category || '培训', autoSemanticGoals: body.autoSemanticGoals ?? true };
-    if (!body.bgId || !body.qaId) throw new BizError(ERR.PARAM, '买家咨询背景和内容为必填项');
+    const rawStage = body.stage === 'auto' ? undefined : body.stage;
+    body = { ...body, category: body.category || '培训', autoSemanticGoals: body.autoSemanticGoals ?? true };
+    if (!body.qaId || (!body.bgId && !body.autoMatchBg)) throw new BizError(ERR.PARAM, '买家咨询背景和内容为必填项');
     if (!Array.isArray(body.productIds) || !body.productIds.length) throw new BizError(ERR.PARAM, '请至少关联一个商品');
     // scripts.style_id 是历史表结构中的必填兼容字段；实际会话风格由系统管理的沟通风格配置决定。
-    const defaultStyle = await this.db.one<{ id: number }>(`SELECT id FROM styles WHERE status = 1 ORDER BY sort, id LIMIT 1`);
+    const defaultStyle = await this.db.one<{ id: number; code: string }>(`SELECT id, code FROM styles WHERE status = 1 ORDER BY sort, id LIMIT 1`);
     if (!defaultStyle) throw new BizError(ERR.PARAM, '还没有可用的沟通风格，请先在系统管理中配置');
     // 客户 2026-10-14：新建剧本可指定买家沟通风格（如友善随和型），接待时该剧本的会话统一用此风格
     let styleId = defaultStyle.id;
+    let styleCode = defaultStyle.code;
     let styleManual = !!body.styleManual;
     if (body.styleCode) {
-      const pickedStyle = await this.db.one<{ id: number }>(`SELECT id FROM styles WHERE code = $1 AND status = 1`, [body.styleCode]);
+      const pickedStyle = await this.db.one<{ id: number; code: string }>(`SELECT id, code FROM styles WHERE code = $1 AND status = 1`, [body.styleCode]);
       if (!pickedStyle) throw new BizError(ERR.PARAM, `沟通风格不存在或已停用：${body.styleCode}`);
       styleId = pickedStyle.id;
+      styleCode = pickedStyle.code;
       styleManual = true;
     }
-    const qa = await this.db.one<{ template_name: string; accepted_answer?: string | null }>(
-      `SELECT template_name, accepted_answer FROM buyer_qa WHERE id = $1`,
+    const qa = await this.db.one<{ template_name: string; accepted_answer?: string | null; stage?: string; category?: string }>(
+      `SELECT template_name, accepted_answer, stage, category FROM buyer_qa WHERE id = $1`,
       [body.qaId],
     );
-    const bg = await this.db.one<{ name: string; description?: string }>(
-      `SELECT name, description FROM buyer_bg WHERE id = $1`,
-      [body.bgId]
+    if (!qa) throw new BizError(ERR.PARAM, '买家咨询背景或内容不存在');
+    const resolvedStage = (rawStage || qa.stage) === 'aftersale' ? 'aftersale' : 'presale';
+
+    let bg: { id: number; name: string; description?: string } | null = null;
+    if (body.bgId) {
+      bg = await this.db.one<{ id: number; name: string; description?: string }>(
+        `SELECT id, name, description FROM buyer_bg WHERE id = $1`,
+        [body.bgId]
+      );
+    } else if (body.autoMatchBg) {
+      const allBgs = await this.db.many<AutoBackgroundCandidate>(
+        `SELECT id, name, description, category FROM buyer_bg ORDER BY id`
+      );
+      const picked = pickAutoBackgroundsForQa({ ...qa, stage: resolvedStage }, allBgs, 1, body.seed ?? Date.now())[0];
+      if (picked) bg = { id: picked.id, name: picked.name, description: picked.description || undefined };
+    }
+    if (!bg) throw new BizError(ERR.PARAM, '买家咨询背景或内容不存在');
+
+    const createdProductRows = await this.db.many<{ id: number; title: string; category: string }>(
+      `SELECT id, title, category FROM products WHERE id IN (${body.productIds.map((_, i: number) => `$${i + 1}`).join(',')})`,
+      body.productIds
     );
-    if (!qa || !bg) throw new BizError(ERR.PARAM, '买家咨询背景或内容不存在');
-    const generatedQuestionSeq = await this.buildQuestionSeq(body.qaId, body.questionSeq);
+    const createdProductById = new Map(createdProductRows.map((row) => [Number(row.id), row]));
+    const primaryProduct = createdProductById.get(Number(body.productIds[0]));
+
+    const rawQuestionSeq = await this.buildQuestionSeq(body.qaId, body.questionSeq);
+    const shouldDiversify =
+      !Array.isArray(body.questionSeq) &&
+      !body.skipVariation &&
+      bg.name !== CASE_BACKGROUND_NAME;
+    const generatedQuestionSeq = shouldDiversify
+      ? diversifyScriptQuestionSeq(rawQuestionSeq, {
+        bgName: bg.name,
+        bgDescription: bg.description,
+        productTitle: primaryProduct?.title,
+        productCategory: primaryProduct?.category,
+        styleCode,
+        stage: resolvedStage,
+        variantIndex: 0,
+        seed: body.seed ?? Date.now(),
+      })
+      : rawQuestionSeq;
+
     const questionSeq = this.applySemanticGoals(
       body.autoSemanticGoals
         ? generateSemanticGoals(
@@ -299,19 +347,15 @@ export class ScriptsService {
         : generatedQuestionSeq,
       body.semanticGoalsBySeq
     );
-    const stageName = body.stage === 'aftersale' ? '售后' : '售前';
-    const name = body.name || `${stageName}-${bg.name.replace(/[：:].*$/, '')}-${qa.template_name}`;
+    const stageName = resolvedStage === 'aftersale' ? '售后' : '售前';
+    const bgShort = bg.name.replace(/^[^：:]*[：:]/, '') || bg.name;
+    const name = body.name || `${stageName}-${bgShort}-${qa.template_name}`;
     /**
      * 客户 2026-10-03「不可出现商品问题和实际商品需求不一致」：
      * 单个创建时直接拦下来（比批量生成更适合"立刻告诉带教哪里不对"）。
      */
-    const createdProductRows = await this.db.many<{ id: number; category: string }>(
-      `SELECT id, category FROM products WHERE id IN (${body.productIds.map((_, i: number) => `$${i + 1}`).join(',')})`,
-      body.productIds
-    );
-    const createdCategoryById = new Map(createdProductRows.map((row) => [Number(row.id), String(row.category || '')]));
     for (const productId of body.productIds) {
-      const category = createdCategoryById.get(Number(productId)) || '';
+      const category = String(createdProductById.get(Number(productId))?.category || '');
       if (!isProductCompatibleWithQuestions(category, questionSeq.map((q: any) => String(q.question)))) {
         const hit = questionSeq.find((q: any) => questionCategoryRule(String(q.question)))?.question || '';
         throw new BizError(
@@ -329,8 +373,8 @@ export class ScriptsService {
         scriptNo,
         name,
         body.category || '培训',
-        body.stage === 'aftersale' ? 'aftersale' : 'presale',
-        body.bgId,
+        resolvedStage,
+        bg.id,
         body.qaId,
         styleId,
         styleManual,
@@ -456,17 +500,19 @@ export class ScriptsService {
     return { success: true, updated: existing.length, total: unique.length, category: name };
   }
 
-  /** 批量生成：背景 × 内容 交叉组合，风格按占比分配。 */
+  /** 批量生成：支持手动「背景 × 内容」交叉或自动智能匹配背景，并按背景/商品/风格做场景化改写。 */
   async batchGenerate(
     accountId: number,
     body: {
-      bgIds: number[];
+      bgIds?: number[];
+      /** 自动智能匹配贴合的买家背景（简化创建流程，无需手工挑背景） */
+      autoMatchBg?: boolean;
       qaIds: number[];
       productIds: number[];
       stage?: string;
       category?: string;
       seed?: number;
-      /** 每个买家背景生成的剧本数量；不足以覆盖场景时自动补足到场景数。 */
+      /** 每个买家背景（或自动匹配模式下每条问题库）生成的剧本数量 */
       scriptCount?: number;
       autoSemanticGoals?: boolean;
       semanticGoalsBySeq?: Record<string, any[]>;
@@ -474,8 +520,10 @@ export class ScriptsService {
       styleCode?: string;
     }
   ) {
-    body = { ...body, stage: body.stage || 'presale', category: body.category || '培训', autoSemanticGoals: body.autoSemanticGoals ?? true };
-    if (!body.bgIds?.length) throw new BizError(ERR.PARAM, '请至少选择一个买家咨询背景');
+    const resolvedBodyStage = body.stage === 'auto' ? undefined : (body.stage || 'presale');
+    body = { ...body, stage: resolvedBodyStage, category: body.category || '培训', autoSemanticGoals: body.autoSemanticGoals ?? true };
+    const useAutoBg = !!body.autoMatchBg && !body.bgIds?.length;
+    if (!useAutoBg && !body.bgIds?.length) throw new BizError(ERR.PARAM, '请至少选择一个买家咨询背景');
     if (!body.qaIds?.length) throw new BizError(ERR.PARAM, '请至少选择一个买家咨询内容');
     if (!body.productIds?.length) throw new BizError(ERR.PARAM, '请至少关联一个商品');
     // 方案 9.1：下架商品不参与新剧本（批量生成与单个创建共用该校验）
@@ -489,14 +537,17 @@ export class ScriptsService {
     }
     const params = await this.settings.getParams();
 
-    const bgPlaceholders = body.bgIds.map((_, i) => `$${i + 1}`).join(',');
-    const bgs = await this.db.many<{ id: number; name: string; description?: string }>(
-      `SELECT id, name, description FROM buyer_bg WHERE id IN (${bgPlaceholders})`,
-      body.bgIds
-    );
+    const bgs: AutoBackgroundCandidate[] = useAutoBg
+      ? await this.db.many<AutoBackgroundCandidate>(
+        `SELECT id, name, description, category FROM buyer_bg ORDER BY id`
+      )
+      : await this.db.many<AutoBackgroundCandidate>(
+        `SELECT id, name, description, category FROM buyer_bg WHERE id IN (${body.bgIds!.map((_, i) => `$${i + 1}`).join(',')})`,
+        body.bgIds!
+      );
     const qaPlaceholders = body.qaIds.map((_, i) => `$${i + 1}`).join(',');
     const qas = await this.db.many<ScenarioQa>(
-      `SELECT id, template_name, accepted_answer, stage, question_list, key_points FROM buyer_qa WHERE id IN (${qaPlaceholders})`,
+      `SELECT id, template_name, accepted_answer, stage, category, question_list, key_points FROM buyer_qa WHERE id IN (${qaPlaceholders})`,
       body.qaIds
     );
     if (!bgs.length || !qas.length) throw new BizError(ERR.PARAM, '所选素材不存在');
@@ -509,11 +560,12 @@ export class ScriptsService {
     const requestedCount = rawScriptCount;
     const actualCount = Math.max(requestedCount, scenarioQas.length);
 
-    // 商品 id → 分类：用于「问题与商品必须匹配」的生成前校验（客户 2026-10-03）
-    const productRows = await this.db.many<{ id: number; category: string }>(
-      `SELECT id, category FROM products WHERE id IN (${body.productIds.map((_, i) => `$${i + 1}`).join(',')})`,
+    // 商品 id → 标题与分类：用于一致性校验与场景商品称呼改写
+    const productRows = await this.db.many<{ id: number; title: string; category: string }>(
+      `SELECT id, title, category FROM products WHERE id IN (${body.productIds.map((_, i) => `$${i + 1}`).join(',')})`,
       body.productIds
     );
+    const productById = new Map(productRows.map((row) => [Number(row.id), row]));
     const productCategoryById = new Map(productRows.map((row) => [Number(row.id), String(row.category || '')]));
 
     const styles = await this.db.many<{ id: number; code: string; ratio: string; is_emotional: boolean }>(
@@ -526,23 +578,22 @@ export class ScriptsService {
       throw new BizError(ERR.PARAM, `沟通风格不存在或已停用：${body.styleCode}`);
     }
 
-    /**
-     * 组合口径保持「买家咨询背景 × 买家咨询内容」，商品按序轮转分配给每条剧本
-     * （多选商品时，同一内容的剧本会分散到不同商品上，便于覆盖）。
-     * 生成前先做**一致性预检**：所选商品与所选内容必须两两匹配，
-     * 否则轮转下去一定会生出「问题与商品不一致」的剧本（客户 2026-10-03 的硬要求）。
-     */
     const productIds = [...new Set(body.productIds.map((id) => Number(id)))];
-    /**
-     * 每条咨询内容只从「与它兼容的已选商品」里分配（客户 2026-10-03 的「不可出现不一致」）：
-     * 例如内容里问「鞋码」，就只用所选商品里的鞋靴来配；一条兼容商品都没有时跳过这条内容，
-     * 并把原因带回给前端（而不是硬失败，也不是硬塞一个不匹配的商品）。
-     */
+    const batchSeed = body.seed || (Date.now() % 2147483647);
     const skippedContents: { templateName: string; reason: string }[] = [];
-    const pairs: { bg: { id: number; name: string }; qa: typeof qas[number]; productId: number }[] = [];
-    for (const bg of bgs) {
-      for (let scenarioIndex = 0; scenarioIndex < actualCount; scenarioIndex += 1) {
-        const qa = scenarioQas[scenarioIndex % scenarioQas.length];
+    const qaVariantCounters = new Map<number, number>();
+    const pairs: {
+      bg: { id: number; name: string; description?: string | null };
+      qa: ScenarioQa;
+      productId: number;
+      productTitle?: string;
+      productCategory?: string;
+      variantIndex: number;
+    }[] = [];
+
+    if (useAutoBg) {
+      for (let qaIdx = 0; qaIdx < scenarioQas.length; qaIdx += 1) {
+        const qa = scenarioQas[qaIdx];
         const questions = (qa.question_list as unknown as string[]) || [];
         const compatible = productIds.filter((productId) =>
           isProductCompatibleWithQuestions(productCategoryById.get(Number(productId)) || '', questions)
@@ -557,9 +608,62 @@ export class ScriptsService {
           });
           continue;
         }
-        pairs.push({ bg, qa, productId: compatible[pairs.length % compatible.length] });
+        const matchedBgs = pickAutoBackgroundsForQa(
+          { ...qa, stage: body.stage || qa.stage },
+          bgs,
+          requestedCount,
+          batchSeed + qaIdx * 97,
+        );
+        for (let k = 0; k < requestedCount; k += 1) {
+          const bg = matchedBgs[k % matchedBgs.length];
+          const productId = compatible[(pairs.length + k) % compatible.length];
+          const prod = productById.get(productId);
+          const variantIndex = qaVariantCounters.get(qa.id) || 0;
+          qaVariantCounters.set(qa.id, variantIndex + 1);
+          pairs.push({
+            bg,
+            qa,
+            productId,
+            productTitle: prod?.title,
+            productCategory: prod?.category,
+            variantIndex,
+          });
+        }
+      }
+    } else {
+      for (const bg of bgs) {
+        for (let scenarioIndex = 0; scenarioIndex < actualCount; scenarioIndex += 1) {
+          const qa = scenarioQas[scenarioIndex % scenarioQas.length];
+          const questions = (qa.question_list as unknown as string[]) || [];
+          const compatible = productIds.filter((productId) =>
+            isProductCompatibleWithQuestions(productCategoryById.get(Number(productId)) || '', questions)
+          );
+          if (!compatible.length) {
+            const sample = questions[0] || '';
+            skippedContents.push({
+              templateName: qa.template_name,
+              reason: `所选商品与内容里的问题「${sample}」不匹配（${productIds
+                .map((id) => productCategoryById.get(Number(id)) || '未分类')
+                .join(' / ')}），已跳过`,
+            });
+            continue;
+          }
+          const productId = compatible[pairs.length % compatible.length];
+          const prod = productById.get(productId);
+          const variantIndex = qaVariantCounters.get(qa.id) || 0;
+          qaVariantCounters.set(qa.id, variantIndex + 1);
+          pairs.push({
+            bg,
+            qa,
+            productId,
+            productTitle: prod?.title,
+            productCategory: prod?.category,
+            variantIndex,
+          });
+        }
       }
     }
+
     if (!pairs.length) {
       throw new BizError(
         ERR.PARAM,
@@ -570,7 +674,7 @@ export class ScriptsService {
     const styleSeq = body.styleCode
       ? // 客户 2026-10-14：指定沟通风格时（如友善随和型），全部剧本统一用该风格，不再按占比随机
         pairs.map(() => String(body.styleCode))
-      : allocateStyles(ratios, pairs.length, createRng(body.seed || Date.now() % 2147483647));
+      : allocateStyles(ratios, pairs.length, createRng(batchSeed));
     const created: { id: number; name: string; scriptNo: string; styleCode: string; rounds: number }[] = [];
     const scriptNos = await this.nextScriptNos(pairs.length);
 
@@ -586,9 +690,10 @@ export class ScriptsService {
       return { async: true, taskId, total: pairs.length, threshold };
     }
 
+    const usedNames = new Set<string>();
     await this.db.tx(async (client) => {
       for (let i = 0; i < pairs.length; i += 1) {
-        created.push(await this.insertScript(client, pairs[i], styleMap, styleSeq, scriptNos, i, body, params.levelRounds));
+        created.push(await this.insertScript(client, pairs[i], styleMap, styleSeq, scriptNos, i, body, params.levelRounds, usedNames));
       }
     });
 
@@ -649,7 +754,14 @@ export class ScriptsService {
    */
   private async insertScript(
     client: { query: (text: string, params?: any[]) => Promise<any> } | null,
-    pair: { bg: { id: number; name: string; description?: string }; qa: any; productId?: number },
+    pair: {
+      bg: { id: number; name: string; description?: string | null };
+      qa: any;
+      productId?: number;
+      productTitle?: string;
+      productCategory?: string;
+      variantIndex?: number;
+    },
     styleMap: Map<string, any>,
     styleSeq: string[],
     scriptNos: string[],
@@ -664,11 +776,25 @@ export class ScriptsService {
       /** 客户 2026-10-14：指定沟通风格时标记 style_manual */
       styleCode?: string;
     },
-    rounds: [number, number]
+    rounds: [number, number],
+    usedNames: Set<string> = new Set(),
   ): Promise<{ id: number; name: string; scriptNo: string; styleCode: string; rounds: number }> {
     const styleCode = styleSeq[index];
     const style = styleMap.get(styleCode);
-    const baseQuestionSeq = this.buildSeqFromQa(pair.qa, rounds);
+    const resolvedStage = (body.stage || pair.qa.stage) === 'aftersale' ? 'aftersale' : 'presale';
+    const rawQuestionSeq = this.buildSeqFromQa(pair.qa, rounds);
+    const baseQuestionSeq = pair.bg.name === CASE_BACKGROUND_NAME
+      ? rawQuestionSeq
+      : diversifyScriptQuestionSeq(rawQuestionSeq, {
+        bgName: pair.bg.name,
+        bgDescription: pair.bg.description,
+        productTitle: pair.productTitle,
+        productCategory: pair.productCategory,
+        styleCode,
+        stage: resolvedStage,
+        variantIndex: pair.variantIndex ?? index,
+        seed: (body.seed ?? Date.now()) + index * 104729,
+      });
     const questionSeq = this.applySemanticGoals(
       body.autoSemanticGoals
         ? generateSemanticGoals(
@@ -680,9 +806,7 @@ export class ScriptsService {
         : baseQuestionSeq,
       body.semanticGoalsBySeq
     );
-    const stageName = (body.stage || pair.qa.stage) === 'aftersale' ? '售后' : '售前';
-    // 取背景名冒号之后的部分，避免同前缀背景（如多条「使用场景：」）产生重名剧本。
-    const name = `${stageName}-${pair.bg.name.replace(/^[^：:]*[：:]/, '')}-${pair.qa.template_name}`;
+    const name = buildDistinctScriptName(resolvedStage, pair.bg.name, pair.qa.template_name, usedNames, pair.variantIndex ?? index);
     const scriptNo = scriptNos[index];
     /**
      * 客户 2026-10-03：商品参与组合后，每个剧本关联它自己那一个商品；
@@ -696,7 +820,7 @@ export class ScriptsService {
       scriptNo,
       name,
       body.category || '培训',
-      body.stage || pair.qa.stage,
+      resolvedStage,
       pair.bg.id,
       pair.qa.id,
       style?.id ?? null,
@@ -715,7 +839,14 @@ export class ScriptsService {
       bgs: any[];
       qas: any[];
       /** 与同步路径同一份「背景 × 内容 × 商品」组合，保证异步与同步生成结果一致 */
-      pairs: { bg: { id: number; name: string }; qa: any; productId: number }[];
+      pairs: {
+        bg: { id: number; name: string; description?: string | null };
+        qa: any;
+        productId: number;
+        productTitle?: string;
+        productCategory?: string;
+        variantIndex?: number;
+      }[];
       styleMap: Map<string, any>;
       styleSeq: string[];
       scriptNos: string[];
@@ -727,10 +858,12 @@ export class ScriptsService {
         seed?: number;
         autoSemanticGoals?: boolean;
         semanticGoalsBySeq?: Record<string, any[]>;
+        styleCode?: string;
       };
     }
   ): Promise<void> {
     const pairs = ctx.pairs;
+    const usedNames = new Set<string>();
 
     let createdCount = 0;
     let failedCount = 0;
@@ -744,7 +877,7 @@ export class ScriptsService {
           break;
         }
         try {
-          await this.insertScript(null, pairs[i], ctx.styleMap, ctx.styleSeq, ctx.scriptNos, i, ctx.body, ctx.rounds);
+          await this.insertScript(null, pairs[i], ctx.styleMap, ctx.styleSeq, ctx.scriptNos, i, ctx.body, ctx.rounds, usedNames);
           createdCount += 1;
         } catch (err) {
           failedCount += 1;
