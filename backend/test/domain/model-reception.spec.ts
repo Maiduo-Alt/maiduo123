@@ -804,6 +804,27 @@ it('非商品参数类开放问题不向本地小模型传 facts，且净化“�
   expect(verdict.reason).not.toContain('未标注商品属性或服务标签');
 });
 
+test.each([
+  [
+    '这款连衣裙可以机洗吗',
+    '详情页暂未标注特殊机洗说明，为保护版型避免变形缩水，更推荐冷水轻柔手洗，洗后平铺阴干即可。',
+  ],
+  [
+    '这款连衣裙可以机洗吗\n平时工作忙，想提前了解下好不好打理',
+    '详情页暂未标注特殊机洗说明，为保护版型避免变形缩水，更推荐冷水轻柔手洗，洗后平铺阴干即可。',
+  ],
+])('12/02 L2 第 2 轮回归（S4875/S4877 Q1）：未标注机洗并推荐冷水轻柔手洗，有无补充气泡均稳定秒判通过：%s', async (question, reply) => {
+  const mock = jest.fn();
+  const verdict = await evaluateWithModels(
+    { question, reply, history: [{ role: 'buyer', content: question }], goals: [], judgmentVersion: 2, facts: trainingProduct },
+    { local: { url: 'http://semantic-judge:11434/api/chat', model: 'qwen3:0.6b' } },
+    mock as any,
+  );
+  expect(verdict).toMatchObject({ resolved: true, decisionSource: 'wash-guidance' });
+  expect(mock).not.toHaveBeenCalled();
+});
+
+
 
 
 
