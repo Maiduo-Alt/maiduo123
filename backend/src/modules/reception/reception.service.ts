@@ -1579,7 +1579,11 @@ export class ReceptionService implements OnModuleInit {
     const firstQuestionIndex = openerIndex === -1 ? 0 : sequenceDialogue.findIndex((m, index) =>
       index > openerIndex && m.sender === 'buyer' && m.rule_result?.responseRoundType === 'question');
     const currentDialogue = sequenceDialogue.slice(Math.max(0, firstQuestionIndex)).filter((m) =>
-      !m.rule_result?.openerTiming && m.rule_result?.responseRoundType !== 'opener' && m.rule_result?.judge?.signal !== 'opener');
+      !m.rule_result?.openerTiming &&
+      m.rule_result?.responseRoundType !== 'opener' &&
+      m.rule_result?.responseRoundType !== 'supplement' &&
+      m.rule_result?.responseRoundType !== 'nudge' &&
+      m.rule_result?.judge?.signal !== 'opener');
     const currentBuyerMessages = currentDialogue.filter((m) => m.sender === 'buyer');
     const latestBuyer = currentBuyerMessages.at(-1);
     const latestBuyerIndexInQuestion = latestBuyer ? currentDialogue.lastIndexOf(latestBuyer) : -1;

@@ -1469,11 +1469,14 @@ export default function Reception() {
                 )}
                 {activeSession && <Tag color="purple">{STYLE_LABEL[activeSession.styleCode]}</Tag>}
                 {activeSession && (
-                  <Tag
-                    color={activeSession.emotionValue >= 80 ? 'red' : activeSession.emotionValue >= 50 ? 'orange' : 'green'}
-                  >
-                    情绪值 {activeSession.emotionValue}
-                  </Tag>
+                  <Tooltip title="买家负面情绪/焦虑值：0 为最平稳（命中安抚话术会下降），≥80 会触发投诉升级">
+                    <Tag
+                      color={activeSession.emotionValue >= 80 ? 'red' : activeSession.emotionValue >= 50 ? 'orange' : 'green'}
+                    >
+                      情绪值 {activeSession.emotionValue}
+                      {activeSession.emotionValue < 50 ? '（平稳）' : activeSession.emotionValue >= 80 ? '（升级）' : '（波动）'}
+                    </Tag>
+                  </Tooltip>
                 )}
               </div>
               {activeSession && canAnnotate && (

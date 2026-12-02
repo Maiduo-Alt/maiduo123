@@ -56,9 +56,20 @@ export async function runSeed(db: DbService): Promise<{ products: number; backgr
   }
 
   // 系统参数
-  const paramRow = await db.one(`SELECT id FROM app_params LIMIT 1`);
+  const paramRow = await db.one<{ id: number; value: any }>(`SELECT id, value FROM app_params LIMIT 1`);
   if (!paramRow) {
     await db.query(`INSERT INTO app_params (value, version) VALUES ($1::jsonb, 1)`, [JSON.stringify(DEFAULT_PARAMS)]);
+  } else {
+    const legacyL2Tolerance = paramRow.value?.waitToleranceFactor?.L2;
+    if (legacyL2Tolerance === undefined || Number(legacyL2Tolerance) === 1) {
+      await db.query(
+        `UPDATE app_params
+         SET value = jsonb_set(value, '{waitToleranceFactor,L2}', '1.25'::jsonb, true),
+             updated_at = now()
+         WHERE id = $1`,
+        [paramRow.id],
+      );
+    }
   }
 
   // 分类
