@@ -64,7 +64,7 @@ export default function Backgrounds() {
     setLoading(true);
     try {
       const query = {
-        pageSize: 200,
+        pageSize: 500,
         keyword,
         creatorId: creatorId ?? undefined,
         category: activeCategory || undefined,
