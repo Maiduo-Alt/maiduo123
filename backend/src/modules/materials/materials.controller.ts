@@ -34,6 +34,17 @@ export class MaterialsController {
     return this.materials.listContents(query);
   }
 
+  @Get('contents/export')
+  exportContents(@Query() query: any) {
+    return this.materials.exportContents(query);
+  }
+
+  @Roles('admin', 'leader')
+  @Post('contents/batch-import')
+  batchImportContents(@Body() body: any, @CurrentUser() user: AuthUser) {
+    return this.materials.batchImportContents(body, user.id);
+  }
+
   @Roles('admin', 'leader')
   @Post('contents')
   createContent(@Body() body: any, @CurrentUser() user: AuthUser) {
