@@ -51,6 +51,13 @@ export class ScriptsController {
     return this.scripts.dryRun(body || {});
   }
 
+  /** 按「买家背景为基调 + 咨询问题」实时预览将生成的剧本内容（只读）。 */
+  @Roles('admin', 'leader')
+  @Post('preview-compose')
+  previewCompose(@Body() body: any) {
+    return this.scripts.previewCompose(body || {});
+  }
+
   @Get(':id')
   detail(@Param('id') id: string) {
     return this.scripts.detail(Number(id));

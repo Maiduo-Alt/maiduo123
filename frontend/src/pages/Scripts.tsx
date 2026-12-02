@@ -125,12 +125,22 @@ export default function Scripts() {
   /** 使用说明：剧本管理操作说明卡（2026-10-08 客户新增） */
   const [guideOpen, setGuideOpen] = useState(false);
   const createWay = Form.useWatch('createWay', form) || 'custom';
-  const autoMatchBg = Form.useWatch('autoMatchBg', form) ?? true;
+  const autoMatchBg = Form.useWatch('autoMatchBg', form) ?? false;
   const productIds = Form.useWatch('productIds', form) as number[] | undefined;
   const qaIds = Form.useWatch('qaIds', form) as number[] | undefined;
   const bgIds = Form.useWatch('bgIds', form) as number[] | undefined;
+  const composeMode = (Form.useWatch('composeMode', form) as 'split' | 'combine' | undefined) || 'combine';
+  const customQuestionsText = String(Form.useWatch('customQuestionsText', form) || '');
+  const stageWatch = Form.useWatch('stage', form) || 'auto';
+  const styleCodeWatch = Form.useWatch('styleCode', form) || 'friendly';
+  const customNameWatch = String(Form.useWatch('name', form) || '');
   const scriptCount = Number(Form.useWatch('scriptCount', form) || 1);
+  const customQuestionsList = customQuestionsText
+    .split(/[；;\n]/u)
+    .map((s) => s.trim())
+    .filter(Boolean);
   const selectedProducts = (options.products || []).filter((p) => (productIds || []).includes(p.id));
+  const selectedBackgrounds = (options.backgrounds || []).filter((b) => (bgIds || []).includes(b.id));
   const womenProductIds = (options.products || []).filter((p) => p.category === '女装').map((p) => p.id);
   const shortContents = (options.contents || []).filter((content) =>
     (qaIds || []).includes(content.id) && Array.isArray(content.questionList) && content.questionList.length < 3
@@ -139,8 +149,13 @@ export default function Scripts() {
   const [qaDimFilters, setQaDimFilters] = useState<Record<string, string>>({});
   /** 咨询内容分类快捷筛选（默认全部直接可选，不再强制先选分类） */
   const [qaCatFilter, setQaCatFilter] = useState<string | undefined>(undefined);
-  /** 买家背景分类快捷筛选（手动指定背景时可选，默认全部直接可选） */
+  /** 买家背景分类快捷筛选（默认全部直接可选） */
   const [bgCatFilter, setBgCatFilter] = useState<string | undefined>(undefined);
+  /** 实时「以买家背景为基调 + 咨询问题」生成预览状态 */
+  const [composeSeed, setComposeSeed] = useState<number>(20261202);
+  const [composePreview, setComposePreview] = useState<any>(null);
+  const [composePreviewWarnings, setComposePreviewWarnings] = useState<string[]>([]);
+  const [composePreviewLoading, setComposePreviewLoading] = useState(false);
 
   const bgCategories = Array.from(new Set((options.backgrounds || []).map((b) => b.category || '通用'))).sort((a, b) =>
     a === '女装专项' ? -1 : b === '女装专项' ? 1 : 0
@@ -148,6 +163,14 @@ export default function Scripts() {
   const filteredBackgrounds = (options.backgrounds || []).filter(
     (b) => !bgCatFilter || (b.category || '通用') === bgCatFilter
   );
+  /** 高频女装与核心客服买家背景快捷点选 */
+  const quickPickBackgrounds = [
+    ...(options.backgrounds || []).filter((b) => b.category === '女装专项').slice(0, 4),
+    ...(options.backgrounds || []).filter((b) =>
+      /微胖与梨形|日常通勤|挑剔型买家|已收到货不满意/u.test(String(b.name || ''))
+    ),
+  ].filter((b, idx, arr) => arr.findIndex((x) => x.id === b.id) === idx).slice(0, 6);
+
   const qaCategoryCounts = (options.contents || []).reduce<Record<string, number>>((acc, item) => {
     const cat = item.category || '通用';
     acc[cat] = (acc[cat] || 0) + 1;
@@ -162,15 +185,21 @@ export default function Scripts() {
       Object.entries(qaDimFilters).every(([k, v]) => !v || (c.dims || {})[k] === v)
   );
 
+  const hasQuestionInput = (qaIds || []).length > 0 || customQuestionsList.length > 0;
+  const effectiveQaUnits = (() => {
+    if (!hasQuestionInput) return 0;
+    if (composeMode === 'combine' || (qaIds || []).length <= 1) return 1;
+    return (qaIds || []).length;
+  })();
+
   const estimatedTotal = (() => {
     if (createWay === 'case') return 1;
-    const qaLen = (qaIds || []).length;
-    if (!qaLen) return 0;
+    if (!effectiveQaUnits) return 0;
     const count = Math.max(1, scriptCount || 1);
-    if (autoMatchBg) return qaLen * count;
+    if (autoMatchBg) return effectiveQaUnits * count;
     const bgLen = (bgIds || []).length;
     if (!bgLen) return 0;
-    return bgLen * Math.max(count, qaLen);
+    return bgLen * Math.max(count, effectiveQaUnits);
   })();
 
   const openCreateModal = (way: 'custom' | 'case') => {
@@ -178,18 +207,89 @@ export default function Scripts() {
     setQaCatFilter(undefined);
     setBgCatFilter(undefined);
     setQaDimFilters({});
+    setComposePreview(null);
+    setComposePreviewWarnings([]);
+    setComposeSeed(Date.now() % 1000000);
     form.resetFields();
     form.setFieldsValue({
       createWay: way,
       category: way === 'case' ? '案例回流' : '培训',
       stage: 'auto',
-      autoMatchBg: true,
+      autoMatchBg: false,
+      composeMode: 'combine',
+      customQuestionsText: '',
+      bgIds: [],
+      qaIds: [],
       scriptCount: 1,
       styleCode: 'friendly',
-      // 默认预选上架女装商品，选完问题库即可一键生成（也可点清空自由更换品类）
+      // 默认预选上架女装商品，选好背景与问题即可一键生成（也可点清空自由更换品类）
       productIds: womenProductIds.length ? womenProductIds : undefined,
     });
   };
+
+  // 实时预览「买家咨询背景为基调 + 咨询问题」的生成效果（防抖 280ms）
+  const previewDepsKey = JSON.stringify({
+    open: batchOpen,
+    way: createWay,
+    autoMatchBg,
+    bgIds: bgIds || [],
+    qaIds: qaIds || [],
+    customQuestionsList,
+    composeMode,
+    productIds: productIds || [],
+    stage: stageWatch,
+    styleCode: styleCodeWatch,
+    name: customNameWatch,
+    seed: composeSeed,
+  });
+
+  useEffect(() => {
+    if (!batchOpen || createWay !== 'custom') {
+      setComposePreview(null);
+      setComposePreviewWarnings([]);
+      return;
+    }
+    const ready = hasQuestionInput && (autoMatchBg || (bgIds || []).length > 0);
+    if (!ready) {
+      setComposePreview(null);
+      setComposePreviewWarnings([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setComposePreviewLoading(true);
+      try {
+        const res = await api<any>('/scripts/preview-compose', {
+          method: 'POST',
+          body: {
+            bgIds: autoMatchBg ? [] : bgIds || [],
+            autoMatchBg: !!autoMatchBg,
+            qaIds: qaIds || [],
+            customQuestions: customQuestionsList,
+            composeMode,
+            productIds: productIds || [],
+            stage: stageWatch,
+            styleCode: styleCodeWatch,
+            name: customNameWatch || undefined,
+            seed: composeSeed,
+          },
+        });
+        if (!cancelled) {
+          setComposePreview(res.preview || null);
+          setComposePreviewWarnings(res.warnings || []);
+        }
+      } catch {
+        if (!cancelled) setComposePreview(null);
+      } finally {
+        if (!cancelled) setComposePreviewLoading(false);
+      }
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewDepsKey]);
 
   const load = async (patch: any = {}) => {
     const next = { ...query, ...patch };
@@ -268,15 +368,31 @@ export default function Scripts() {
     }
   };
 
-  const generate = async () => {
+  const generate = async (openStudioAfter = false) => {
     const way = form.getFieldValue('createWay') || 'custom';
+    const currentAutoBg = !!form.getFieldValue('autoMatchBg');
     const fieldsToValidate =
       way === 'case'
         ? ['createWay', 'caseId', 'productIds']
-        : autoMatchBg
-          ? ['createWay', 'qaIds', 'productIds', 'scriptCount', 'stage', 'category']
-          : ['createWay', 'qaIds', 'bgIds', 'productIds', 'scriptCount', 'stage', 'category'];
-    const values = await form.validateFields(fieldsToValidate);
+        : currentAutoBg
+          ? ['createWay', 'productIds', 'scriptCount', 'stage']
+          : ['createWay', 'bgIds', 'productIds', 'scriptCount', 'stage'];
+    await form.validateFields(fieldsToValidate);
+    // 读取完整表单值，避免 validateFields(子集) 丢失 autoMatchBg / styleCode / name / composeMode 等字段
+    const values = form.getFieldsValue(true);
+
+    if (way !== 'case') {
+      const hasQa = Array.isArray(values.qaIds) && values.qaIds.length > 0;
+      const customQs = String(values.customQuestionsText || '')
+        .split(/[；;\n]/u)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!hasQa && !customQs.length) {
+        message.warning('请至少选择 1 条问题库内容，或输入自定义咨询问句');
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const autoSemanticGoals = false;
@@ -294,50 +410,38 @@ export default function Scripts() {
         message.success('已按案例生成剧本');
         setBatchOpen(false);
         load({ page: 1 });
-        void res;
+        if (openStudioAfter && res?.id) openStudio(res.id);
         return;
       }
 
-      const selectedQas: number[] = values.qaIds || [];
-      const selectedBgs: number[] = values.bgIds || [];
+      const selectedQas: number[] = Array.isArray(values.qaIds) ? values.qaIds : [];
+      const selectedBgs: number[] = Array.isArray(values.bgIds) ? values.bgIds : [];
+      const useAutoBg = !!values.autoMatchBg;
+      const customQuestions = String(values.customQuestionsText || '')
+        .split(/[；;\n]/u)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const count = Number(values.scriptCount || 1);
       const customName = String(values.name || '').trim();
       const styleCode = values.styleCode && values.styleCode !== 'auto' ? values.styleCode : undefined;
-
-      // 单条问题且只生成 1 个场景并填写了自定义名称时走单创建接口
-      if (selectedQas.length === 1 && count === 1 && (values.autoMatchBg || selectedBgs.length === 1) && customName) {
-        await api('/scripts', {
-          method: 'POST',
-          body: {
-            bgId: values.autoMatchBg ? undefined : selectedBgs[0],
-            autoMatchBg: !!values.autoMatchBg,
-            qaId: selectedQas[0],
-            productIds: values.productIds,
-            stage: values.stage || 'auto',
-            category: values.category || '培训',
-            name: customName,
-            autoSemanticGoals,
-            styleCode,
-          },
-        });
-        message.success('已生成 1 个差异化场景剧本');
-        setBatchOpen(false);
-        load({ page: 1 });
-        return;
-      }
+      const mode: 'split' | 'combine' = values.composeMode === 'split' ? 'split' : 'combine';
 
       const res = await api<any>('/scripts/batch-generate', {
         method: 'POST',
         body: {
-          bgIds: values.autoMatchBg ? undefined : selectedBgs,
-          autoMatchBg: !!values.autoMatchBg,
+          bgIds: useAutoBg ? undefined : selectedBgs,
+          autoMatchBg: useAutoBg,
           qaIds: selectedQas,
+          customQuestions: customQuestions.length ? customQuestions : undefined,
+          composeMode: mode,
+          name: customName || undefined,
           productIds: values.productIds,
           scriptCount: count,
           stage: values.stage || 'auto',
           category: values.category || '培训',
           autoSemanticGoals,
           styleCode,
+          seed: composeSeed,
         },
       });
       // 超过异步阈值时后端返回任务 ID，改为进度条展示（方案 3.3 / 5.7）
@@ -346,7 +450,7 @@ export default function Scripts() {
         setGenTask({ id: res.taskId, total: res.total, createdCount: 0, failedCount: 0, status: 'running' });
         return;
       }
-      message.success(`已生成 ${res.total} 个差异化场景剧本`);
+      message.success(`已生成 ${res.total} 个以买家背景为基调的问题剧本`);
       /**
        * 客户 2026-10-03：商品与问题必须一致——不匹配的内容会被跳过，
        * 这里把跳过的条数与原因告诉带教，避免"选了没生成"的困惑。
@@ -358,6 +462,9 @@ export default function Scripts() {
       }
       setBatchOpen(false);
       load({ page: 1 });
+      if (openStudioAfter && res.preview?.[0]?.id) {
+        openStudio(res.preview[0].id);
+      }
     } catch (e) {
       message.error((e as Error).message);
     } finally {
@@ -787,27 +894,32 @@ export default function Scripts() {
 
       <Modal
         open={batchOpen}
-        title="新建训练场景"
+        title="新建问题剧本（背景基调 + 咨询问题）"
         onCancel={() => !submitting && setBatchOpen(false)}
-        width={780}
+        width={840}
         destroyOnClose
         footer={
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {createWay === 'case'
-                ? '将从所选真实案例提炼买家对话生成 1 个场景'
+                ? '将从所选真实案例提炼买家对话生成 1 个剧本'
                 : estimatedTotal > 0
-                  ? `预计生成 ${estimatedTotal} 个差异化场景（自动结合买家背景与商品情境化改写）`
-                  : '选择问题库与关联商品后即可一键生成'}
+                  ? `预计生成 ${estimatedTotal} 个以买家背景为基调的问题剧本（与上方预览一致）`
+                  : '第 1 步选买家背景（或开智能匹配）→ 第 2 步叠加咨询问题即可生成'}
             </Typography.Text>
             <Space>
               <Button disabled={submitting} onClick={() => setBatchOpen(false)}>取消</Button>
-              <Button type="primary" loading={submitting} onClick={generate}>
+              {(createWay === 'case' || estimatedTotal === 1) && (
+                <Button icon={<EditOutlined />} loading={submitting} onClick={() => generate(true)}>
+                  生成并进入编排工作台
+                </Button>
+              )}
+              <Button type="primary" loading={submitting} onClick={() => generate(false)}>
                 {createWay === 'case'
                   ? '立即按案例生成'
                   : estimatedTotal > 0
-                    ? `立即生成 ${estimatedTotal} 个场景`
-                    : '立即生成场景'}
+                    ? `立即生成 ${estimatedTotal} 个剧本`
+                    : '立即生成剧本'}
               </Button>
             </Space>
           </div>
@@ -820,22 +932,26 @@ export default function Scripts() {
             createWay: 'custom',
             category: '培训',
             stage: 'auto',
-            autoMatchBg: true,
+            autoMatchBg: false,
+            composeMode: 'combine',
+            customQuestionsText: '',
             scriptCount: 1,
             styleCode: 'friendly',
           }}
         >
-          <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ marginBottom: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <Form.Item name="createWay" noStyle>
               <Segmented
                 options={[
-                  { value: 'custom', label: '快速生成场景（推荐）' },
+                  { value: 'custom', label: '背景基调 + 咨询问题（推荐）' },
                   { value: 'case', label: '按聊天案例创建' },
                 ]}
               />
             </Form.Item>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {createWay === 'case' ? '选择 1 个案例 + 关联商品即可生成' : '选问题库即可生成，商品已默认选中女装、背景默认智能匹配'}
+              {createWay === 'case'
+                ? '选择 1 个案例 + 关联商品即可生成'
+                : '流程：定买家背景基调 → 叠加咨询问题 → 预览并生成问题剧本'}
             </Typography.Text>
           </div>
 
@@ -892,45 +1008,152 @@ export default function Scripts() {
                   }
                 />
               </Form.Item>
-              <Form.Item name="name" label="自定义场景名称（可选）">
+              <Form.Item name="name" label="自定义剧本名称（可选）">
                 <Input placeholder="留空则按案例标题自动命名" maxLength={100} showCount />
               </Form.Item>
             </>
           ) : (
             <>
-              {/* 1. 选择问题库：默认全部直接可搜可选，顶部提供「女装专项」等一键分类筛选标签 */}
-              <div style={{ marginBottom: 8, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  快捷分类：
-                </Typography.Text>
-                <Tag.CheckableTag
-                  checked={!qaCatFilter}
-                  onChange={() => setQaCatFilter(undefined)}
-                  style={{ border: '1px solid #d9d9d9', borderRadius: 12, padding: '0 10px' }}
-                >
-                  全部（{options.contents.length}）
-                </Tag.CheckableTag>
-                {qaCategories.slice(0, 8).map((cat) => (
-                  <Tag.CheckableTag
-                    key={cat}
-                    checked={qaCatFilter === cat}
-                    onChange={(checked) => setQaCatFilter(checked ? cat : undefined)}
-                    style={{
-                      border: cat === '女装专项' ? '1px solid #1677ff' : '1px solid #d9d9d9',
-                      borderRadius: 12,
-                      padding: '0 10px',
-                      fontWeight: cat === '女装专项' ? 600 : 400,
-                    }}
-                  >
-                    {cat}（{qaCategoryCounts[cat] || 0}）
-                  </Tag.CheckableTag>
-                ))}
+              {/* 步骤 1：以买家咨询背景为基调（定人设、需求与对话口吻） */}
+              <div className="script-compose-step">
+                <div className="script-compose-step-head">
+                  <Space size={8} wrap>
+                    <Tag color="blue" style={{ marginRight: 0, fontWeight: 600 }}>第 1 步</Tag>
+                    <Typography.Text strong style={{ fontSize: 13.5 }}>
+                      确定买家咨询背景（剧本基调）
+                    </Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {autoMatchBg
+                        ? '已切换为智能匹配：系统将按咨询问题自动搭配贴合的买家画像'
+                        : '先定买家的身份/痛点/处境，后续问题将围绕此基调生成对话'}
+                    </Typography.Text>
+                  </Space>
+                  <Form.Item name="autoMatchBg" valuePropName="checked" noStyle>
+                    <Switch checkedChildren="智能匹配" unCheckedChildren="手动选基调" />
+                  </Form.Item>
+                </div>
+
+                {!autoMatchBg ? (
+                  <>
+                    {quickPickBackgrounds.length > 0 && (
+                      <div style={{ marginBottom: 8, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          高频基调速选：
+                        </Typography.Text>
+                        {quickPickBackgrounds.map((bg) => {
+                          const active = (bgIds || []).includes(bg.id);
+                          const shortLabel = String(bg.name || '').replace(/^[^：:]*[：:]/, '');
+                          return (
+                            <Tag.CheckableTag
+                              key={bg.id}
+                              checked={active}
+                              onChange={(checked) => {
+                                const current = (form.getFieldValue('bgIds') || []) as number[];
+                                const next = checked
+                                  ? Array.from(new Set([...current, bg.id]))
+                                  : current.filter((id) => id !== bg.id);
+                                form.setFieldValue('bgIds', next);
+                              }}
+                              style={{
+                                border: active ? '1px solid #1677ff' : '1px solid #d9d9d9',
+                                borderRadius: 12,
+                                padding: '0 9px',
+                              }}
+                            >
+                              {shortLabel}
+                            </Tag.CheckableTag>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <Space wrap size={6} style={{ marginBottom: 8 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        按分类筛选：
+                      </Typography.Text>
+                      <Tag.CheckableTag
+                        checked={!bgCatFilter}
+                        onChange={() => setBgCatFilter(undefined)}
+                        style={{ border: '1px solid #d9d9d9', borderRadius: 12, padding: '0 8px' }}
+                      >
+                        全部（{options.backgrounds.length}）
+                      </Tag.CheckableTag>
+                      {bgCategories.map((cat) => (
+                        <Tag.CheckableTag
+                          key={cat}
+                          checked={bgCatFilter === cat}
+                          onChange={(checked) => setBgCatFilter(checked ? cat : undefined)}
+                          style={{
+                            border: cat === '女装专项' ? '1px solid #1677ff' : '1px solid #d9d9d9',
+                            borderRadius: 12,
+                            padding: '0 8px',
+                          }}
+                        >
+                          {cat}
+                        </Tag.CheckableTag>
+                      ))}
+                      {(bgIds || []).length > 0 && (
+                        <Button
+                          type="link"
+                          size="small"
+                          style={{ padding: 0, height: 'auto' }}
+                          onClick={() => form.setFieldValue('bgIds', [])}
+                        >
+                          清空已选（{(bgIds || []).length}）
+                        </Button>
+                      )}
+                    </Space>
+
+                    <Form.Item
+                      name="bgIds"
+                      style={{ marginBottom: selectedBackgrounds.length ? 8 : 0 }}
+                      rules={[{ required: true, message: '请至少选择 1 个买家咨询背景（或点击右上角开启「智能匹配」）' }]}
+                    >
+                      <Select
+                        mode="multiple"
+                        maxTagCount="responsive"
+                        showSearch
+                        placeholder="搜索或勾选买家背景（如：梨形身材、小个子155、通勤、黄黑皮、挑剔型买家）"
+                        options={groupByCategory(filteredBackgrounds, 'name', 'category', 'description')}
+                        filterOption={(input, option: any) =>
+                          String(option?.searchText || option?.label || '').includes(input.trim().toLowerCase())
+                        }
+                      />
+                    </Form.Item>
+
+                    {selectedBackgrounds.length > 0 && (
+                      <div className="script-bg-tone-box">
+                        {selectedBackgrounds.slice(0, 3).map((bg) => (
+                          <div key={bg.id} style={{ fontSize: 12, lineHeight: 1.5 }}>
+                            <Tag color="geekblue" style={{ marginRight: 6 }}>{bg.name}</Tag>
+                            <span style={{ color: '#475467' }}>{bg.description || '围绕该买家处境与诉求展开对话'}</span>
+                          </div>
+                        ))}
+                        {selectedBackgrounds.length > 3 && (
+                          <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                            另有 {selectedBackgrounds.length - 3} 个已选背景将分别作为独立剧本基调生成
+                          </Typography.Text>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="智能匹配已开启：每个选中的咨询问题会自动匹配最贴合的买家背景作为基调（如售前匹配女装人群画像，售后匹配售后/谨慎画像）"
+                  />
+                )}
               </div>
-              <Form.Item
-                name="qaIds"
-                label={
-                  <Space size={8}>
-                    <span>1. 选择问题库（买家咨询内容）</span>
+
+              {/* 步骤 2：叠加咨询问题（问题库 + 可选补充自定义问句） */}
+              <div className="script-compose-step">
+                <div className="script-compose-step-head">
+                  <Space size={8} wrap>
+                    <Tag color="blue" style={{ marginRight: 0, fontWeight: 600 }}>第 2 步</Tag>
+                    <Typography.Text strong style={{ fontSize: 13.5 }}>
+                      叠加咨询问题（生成对话轮次）
+                    </Typography.Text>
                     {qaCatFilter ? (
                       <Button
                         type="link"
@@ -973,36 +1196,94 @@ export default function Scripts() {
                       </Button>
                     )}
                   </Space>
-                }
-                rules={[{ required: true, message: '请至少选择 1 条问题库内容' }]}
-              >
-                <Select
-                  mode="multiple"
-                  maxTagCount="responsive"
-                  showSearch
-                  placeholder="可直接输入关键词搜索（如：梨形、小个子、透肉、机洗、粉底、换码）或点上方「女装专项」一键筛选"
-                  options={groupByCategory(filteredContents, 'templateName', 'category', 'question')}
-                  filterOption={(input, option: any) =>
-                    String(option?.searchText || option?.label || '').includes(input.trim().toLowerCase())
-                  }
-                />
-              </Form.Item>
+                </div>
 
-              {shortContents.length > 0 && (
-                <Alert
-                  type="warning"
-                  showIcon
-                  style={{ marginBottom: 12 }}
-                  message={`${shortContents.length} 条咨询内容不足 3 个原始问题，系统将自动围绕原主题补充追问`}
-                />
-              )}
+                <div style={{ marginBottom: 8, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    快捷分类：
+                  </Typography.Text>
+                  <Tag.CheckableTag
+                    checked={!qaCatFilter}
+                    onChange={() => setQaCatFilter(undefined)}
+                    style={{ border: '1px solid #d9d9d9', borderRadius: 12, padding: '0 10px' }}
+                  >
+                    全部（{options.contents.length}）
+                  </Tag.CheckableTag>
+                  {qaCategories.slice(0, 8).map((cat) => (
+                    <Tag.CheckableTag
+                      key={cat}
+                      checked={qaCatFilter === cat}
+                      onChange={(checked) => setQaCatFilter(checked ? cat : undefined)}
+                      style={{
+                        border: cat === '女装专项' ? '1px solid #1677ff' : '1px solid #d9d9d9',
+                        borderRadius: 12,
+                        padding: '0 10px',
+                        fontWeight: cat === '女装专项' ? 600 : 400,
+                      }}
+                    >
+                      {cat}（{qaCategoryCounts[cat] || 0}）
+                    </Tag.CheckableTag>
+                  ))}
+                </div>
 
-              {/* 2. 选择关联商品：默认预选全部上架女装，支持一键全选/清空 */}
-              <Form.Item
-                name="productIds"
-                label={
-                  <Space size={8}>
-                    <span>2. 关联商品</span>
+                <Form.Item name="qaIds" style={{ marginBottom: 8 }}>
+                  <Select
+                    mode="multiple"
+                    maxTagCount="responsive"
+                    showSearch
+                    placeholder="从问题库勾选 1 条或多条咨询主题（如：尺码推荐、缩水机洗、色差实拍、梨形遮胯）"
+                    options={groupByCategory(filteredContents, 'templateName', 'category', 'question')}
+                    filterOption={(input, option: any) =>
+                      String(option?.searchText || option?.label || '').includes(input.trim().toLowerCase())
+                    }
+                  />
+                </Form.Item>
+
+                <Form.Item
+                  name="customQuestionsText"
+                  style={{ marginBottom: (qaIds || []).length >= 2 ? 8 : 0 }}
+                >
+                  <Input
+                    allowClear
+                    placeholder="（可选）额外补充自定义问句，多句用分号「；」分隔，会自动按第 1 步背景基调融入对话"
+                  />
+                </Form.Item>
+
+                {(qaIds || []).length >= 2 && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      已选 {(qaIds || []).length} 条问题库，多问题组合方式：
+                    </Typography.Text>
+                    <Form.Item name="composeMode" noStyle>
+                      <Segmented
+                        size="small"
+                        options={[
+                          { value: 'combine', label: '同背景融合成 1 套综合剧本' },
+                          { value: 'split', label: '按「背景 × 问题」批量拆分多套' },
+                        ]}
+                      />
+                    </Form.Item>
+                  </div>
+                )}
+
+                {shortContents.length > 0 && composeMode === 'split' && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginTop: 8 }}
+                    message={`${shortContents.length} 条咨询内容不足 3 个原始问题，系统将自动围绕原主题补充追问`}
+                  />
+                )}
+              </div>
+
+              {/* 步骤 3：关联商品与风格参数 */}
+              <div className="script-compose-step">
+                <div className="script-compose-step-head">
+                  <Space size={8} wrap>
+                    <Tag color="blue" style={{ marginRight: 0, fontWeight: 600 }}>第 3 步</Tag>
+                    <Typography.Text strong style={{ fontSize: 13.5 }}>
+                      关联商品与对话风格
+                    </Typography.Text>
                     {womenProductIds.length > 0 && (
                       <Button
                         type="link"
@@ -1024,139 +1305,118 @@ export default function Scripts() {
                       </Button>
                     )}
                   </Space>
-                }
-                rules={[{ required: true, message: '请至少关联 1 个商品' }]}
-              >
-                <Select
-                  mode="multiple"
-                  maxTagCount="responsive"
-                  showSearch
-                  placeholder="按类目分组展示，支持搜索商品标题"
-                  options={groupByCategory(options.products, 'title', 'category')}
-                  filterOption={(input, option: any) =>
-                    String(option?.searchText || option?.label || '').includes(input.trim().toLowerCase())
-                  }
-                />
-              </Form.Item>
+                </div>
 
-              {selectedProducts.length > 0 && (
-                <div className="script-product-preview" style={{ marginTop: -8, marginBottom: 12 }}>
-                  {selectedProducts.slice(0, 5).map((p) => (
-                    <div key={p.id} className="script-product-thumb" title={p.title}>
-                      {p.coverUrl ? <img src={p.coverUrl} alt="" /> : <ShoppingOutlined />}
-                    </div>
+                <Form.Item
+                  name="productIds"
+                  style={{ marginBottom: 10 }}
+                  rules={[{ required: true, message: '请至少关联 1 个商品' }]}
+                >
+                  <Select
+                    mode="multiple"
+                    maxTagCount="responsive"
+                    showSearch
+                    placeholder="按类目分组展示，支持搜索商品标题"
+                    options={groupByCategory(options.products, 'title', 'category')}
+                    filterOption={(input, option: any) =>
+                      String(option?.searchText || option?.label || '').includes(input.trim().toLowerCase())
+                    }
+                  />
+                </Form.Item>
+
+                {selectedProducts.length > 0 && (
+                  <div className="script-product-preview" style={{ marginTop: -4, marginBottom: 10 }}>
+                    {selectedProducts.slice(0, 5).map((p) => (
+                      <div key={p.id} className="script-product-thumb" title={p.title}>
+                        {p.coverUrl ? <img src={p.coverUrl} alt="" /> : <ShoppingOutlined />}
+                      </div>
+                    ))}
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      已选 {selectedProducts.length} 个商品（生成时自动替换贴合商品称呼并校验品类一致）
+                    </Typography.Text>
+                  </div>
+                )}
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
+                  <Form.Item name="styleCode" label="买家沟通风格" style={{ marginBottom: 0 }}>
+                    <Select
+                      options={[
+                        { value: 'auto', label: '自动按系统占比分配' },
+                        ...(options.styles || []).map((s: any) => ({ value: s.code, label: s.name })),
+                      ]}
+                    />
+                  </Form.Item>
+                  <Form.Item name="stage" label="接待类型" style={{ marginBottom: 0 }}>
+                    <Select
+                      options={[
+                        { value: 'auto', label: '自动按问题识别（推荐）' },
+                        { value: 'presale', label: '强制设为售前' },
+                        { value: 'aftersale', label: '强制设为售后' },
+                      ]}
+                    />
+                  </Form.Item>
+                  <Form.Item
+                    name="scriptCount"
+                    label={autoMatchBg ? '每组问题生成变体数' : '每个背景生成变体数'}
+                    rules={[{ required: true, message: '请输入数量' }]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <InputNumber min={1} max={50} precision={0} addonAfter="个" style={{ width: '100%' }} />
+                  </Form.Item>
+                </div>
+              </div>
+
+              {/* 实时剧本效果预览（所见即所得，预览即最终生成） */}
+              {(composePreview || composePreviewLoading) && (
+                <div className="script-compose-preview">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                    <Space size={6} wrap>
+                      <Tag color="green" style={{ marginRight: 0 }}>实时剧本预览</Tag>
+                      <Typography.Text strong style={{ fontSize: 13 }}>
+                        {composePreview?.name || '正在融合背景基调与咨询问题…'}
+                      </Typography.Text>
+                      {composePreview?.autoMatchedBg && <Tag color="blue">智能匹配基调</Tag>}
+                    </Space>
+                    <Button
+                      size="small"
+                      icon={<ReloadOutlined />}
+                      loading={composePreviewLoading}
+                      onClick={() => setComposeSeed(Date.now() % 1000000)}
+                    >
+                      换一种改写
+                    </Button>
+                  </div>
+
+                  {composePreviewWarnings.map((w, i) => (
+                    <Alert key={i} type="warning" showIcon message={w} style={{ marginBottom: 8 }} />
                   ))}
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    已选 {selectedProducts.length} 个商品（生成时自动校验商品与问题品类一致）
-                  </Typography.Text>
+
+                  {composePreview && (
+                    <>
+                      <div style={{ fontSize: 12, color: '#475467', marginBottom: 8 }}>
+                        <b>基调人设：</b>{composePreview.bgName}
+                        {composePreview.bgDescription ? `（${composePreview.bgDescription}）` : ''}
+                        {composePreview.productTitle ? ` · 关联商品：${composePreview.productTitle}` : ''}
+                      </div>
+                      <div className="script-compose-preview-rounds">
+                        {(composePreview.rounds || []).map((r: any, idx: number) => (
+                          <div key={idx} className="script-compose-preview-round">
+                            <Tag color="blue" style={{ marginRight: 6, fontSize: 11 }}>第 {idx + 1} 轮</Tag>
+                            <span style={{ fontSize: 12.5, color: '#1d2939' }}>{r.question}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 
-              {/* 3. 买家背景：默认智能自动匹配，可一键切回手动多选 */}
-              <div
-                style={{
-                  background: '#fafafa',
-                  border: '1px solid #f0f0f0',
-                  borderRadius: 8,
-                  padding: '10px 12px',
-                  marginBottom: 12,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: autoMatchBg ? 0 : 10 }}>
-                  <Space size={8}>
-                    <Typography.Text strong style={{ fontSize: 13 }}>
-                      3. 买家背景人设
-                    </Typography.Text>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {autoMatchBg
-                        ? '已开启智能匹配：自动为每条问题搭配贴合的女装/通用买家画像并情境化改写提问'
-                        : '手动指定背景后，按「所选背景 × 问题库」生成差异化场景'}
-                    </Typography.Text>
-                  </Space>
-                  <Form.Item name="autoMatchBg" valuePropName="checked" noStyle>
-                    <Switch checkedChildren="智能匹配" unCheckedChildren="手动选择" />
-                  </Form.Item>
-                </div>
-
-                {!autoMatchBg && (
-                  <>
-                    <Space wrap size={6} style={{ marginBottom: 8 }}>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        背景分类：
-                      </Typography.Text>
-                      <Tag.CheckableTag
-                        checked={!bgCatFilter}
-                        onChange={() => setBgCatFilter(undefined)}
-                        style={{ border: '1px solid #d9d9d9', borderRadius: 12, padding: '0 8px' }}
-                      >
-                        全部
-                      </Tag.CheckableTag>
-                      {bgCategories.map((cat) => (
-                        <Tag.CheckableTag
-                          key={cat}
-                          checked={bgCatFilter === cat}
-                          onChange={(checked) => setBgCatFilter(checked ? cat : undefined)}
-                          style={{ border: '1px solid #d9d9d9', borderRadius: 12, padding: '0 8px' }}
-                        >
-                          {cat}
-                        </Tag.CheckableTag>
-                      ))}
-                    </Space>
-                    <Form.Item
-                      name="bgIds"
-                      style={{ marginBottom: 0 }}
-                      rules={[{ required: true, message: '请选择至少 1 个买家背景，或开启上方「智能匹配」' }]}
-                    >
-                      <Select
-                        mode="multiple"
-                        maxTagCount="responsive"
-                        showSearch
-                        placeholder="可直接搜索并勾选买家背景（如：小个子、梨形、通勤、约会、挑剔）"
-                        options={groupByCategory(filteredBackgrounds, 'name', 'category', 'description')}
-                        filterOption={(input, option: any) =>
-                          String(option?.searchText || option?.label || '').includes(input.trim().toLowerCase())
-                        }
-                      />
-                    </Form.Item>
-                  </>
-                )}
-              </div>
-
-              {/* 4. 紧凑一行参数配置 */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
-                <Form.Item
-                  name="scriptCount"
-                  label={autoMatchBg ? '每条问题生成变体数' : '每个背景生成数量'}
-                  rules={[{ required: true, message: '请输入数量' }]}
-                  style={{ marginBottom: 8 }}
-                >
-                  <InputNumber min={1} max={50} precision={0} addonAfter="个" style={{ width: '100%' }} />
-                </Form.Item>
-                <Form.Item name="stage" label="接待类型" style={{ marginBottom: 8 }}>
-                  <Select
-                    options={[
-                      { value: 'auto', label: '自动按问题库识别（推荐）' },
-                      { value: 'presale', label: '强制设为售前' },
-                      { value: 'aftersale', label: '强制设为售后' },
-                    ]}
-                  />
-                </Form.Item>
-                <Form.Item name="styleCode" label="买家沟通风格" style={{ marginBottom: 8 }}>
-                  <Select
-                    options={[
-                      { value: 'auto', label: '自动按系统占比分配' },
-                      ...(options.styles || []).map((s: any) => ({ value: s.code, label: s.name })),
-                    ]}
-                  />
-                </Form.Item>
-              </div>
-
-              <details style={{ marginTop: 4 }}>
+              <details style={{ marginTop: 8 }}>
                 <summary style={{ cursor: 'pointer', fontSize: 12, color: '#666', marginBottom: 8 }}>
                   更多设置（剧本分类、自定义名称、多维筛选）
                 </summary>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <Form.Item name="category" label="剧本分类" rules={[{ required: true, message: '请选择剧本分类' }]} style={{ marginBottom: 8 }}>
+                  <Form.Item name="category" label="剧本分类" style={{ marginBottom: 8 }}>
                     <Select
                       placeholder="请选择剧本分类"
                       options={(options.scriptCategories.length
@@ -1167,7 +1427,7 @@ export default function Scripts() {
                   </Form.Item>
                   <Form.Item
                     name="name"
-                    label="自定义场景名称（单条生成时生效）"
+                    label="自定义剧本名称（仅生成 1 个剧本时生效）"
                     style={{ marginBottom: 8 }}
                   >
                     <Input placeholder="留空自动按「阶段-背景-主题」命名" maxLength={100} />
