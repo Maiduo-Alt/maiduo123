@@ -41,8 +41,9 @@ export function pickScripts(
     });
 
   const picked: ScriptCandidate[] = [];
-  // 场景拆分后，同一来源咨询内容可以对应多个独立剧本主题，必须按剧本自身去重。
+  // 同一局接待中既按剧本 ID 去重，也按来源咨询内容 qaId 去重，避免同一套核心问题在同一局里重复推送。
   const usedScripts = new Set<number>();
+  const usedQaIds = new Set<number>();
   const pool = ordered.map((o) => o.candidate);
   const matchesPreference = (c: ScriptCandidate) => {
     if (level.stagePreference === 'presale') return c.stage === 'presale';
@@ -50,10 +51,12 @@ export function pickScripts(
     return true;
   };
 
-  // 第一轮：去重抽取，且优先满足档位的接待类型偏好
+  // 第一轮：优先抽取不同剧本且不同咨询内容（qaId）的候选，且优先满足档位的接待类型偏好
   while (picked.length < count && pool.length) {
-    const available = pool.filter((c) => !usedScripts.has(c.id));
-    if (!available.length) break;
+    const unusedScript = pool.filter((c) => !usedScripts.has(c.id));
+    if (!unusedScript.length) break;
+    const distinctQa = unusedScript.filter((c) => !usedQaIds.has(c.qaId));
+    const available = distinctQa.length ? distinctQa : unusedScript;
     const preferred = available.filter(matchesPreference);
     const source = preferred.length ? preferred : available;
     const weights = source.map(
@@ -61,6 +64,7 @@ export function pickScripts(
     );
     const chosen = source[pickIndex(rng, weights)];
     usedScripts.add(chosen.id);
+    usedQaIds.add(chosen.qaId);
     picked.push(chosen);
     pool.splice(pool.indexOf(chosen), 1);
   }

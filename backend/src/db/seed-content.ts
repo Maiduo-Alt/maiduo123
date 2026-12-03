@@ -134,7 +134,7 @@ export function isScriptInScope(category: string | null | undefined): boolean {
  * 这样剧本量只随内容量线性增长，扩商品库（含增加服装类 SKU）不会让剧本数量失控；
  * 需要更多重复训练变体时，直接调大这个值即可。
  */
-export const SCRIPT_VARIANTS_PER_CONTENT = 3;
+export const SCRIPT_VARIANTS_PER_CONTENT = 1;
 
 /** 买家咨询背景（服装类目通用，详见 apparel-defaults.ts）。 */
 export const BACKGROUNDS: SeedBackground[] = APPAREL_BACKGROUNDS;
