@@ -13,7 +13,7 @@ import {
 import { analyzeQaDuplicates, DuplicateLevel, QaDedupCandidate } from '../../domain/qa-dedup';
 import { buildQuestionSeq } from '../../domain/question-seq';
 import { DEFAULT_PARAMS } from '../../domain/types';
-import { allocateStyles, normalizeRatios } from '../../domain/style-allocator';
+import { allocateStyles, normalizeRatios } from '../../domain/style-ratio';
 import { createRng } from '../../domain/rng';
 import { APPAREL_CATEGORIES } from '../../domain/product-consistency';
 import {
