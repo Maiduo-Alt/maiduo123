@@ -1,7 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { DbService } from '../../db/db.service';
 import { BizError, ERR } from '../../common/errors';
-import { BUILTIN_QA_BY_NAME } from '../../db/seed-content';
+import { BACKGROUNDS, BUILTIN_QA_BY_NAME, CATEGORY_SETS, QAS } from '../../db/seed-content';
 import { normalizePage, pageResult, PageQuery } from '../../common/pagination';
 import {
   normalizeQaQuestionsAndPoints,
@@ -528,6 +528,130 @@ export class MaterialsService {
       .split(/[；;]/)
       .map((s) => s.trim())
       .filter(Boolean);
+  }
+
+  /**
+   * 清空现有全部「买家咨询背景」和「买家咨询内容」，重新生成服装类目通用内容
+   * （材质类问题使用 `{商品材质}` 占位符，由回复页面按商品库材质动态生成）。
+   * 若已有剧本引用旧的 bg_id/qa_id，事务内自动平滑重映射到新生成的匹配条目，
+   * 历史训练会话快照不受影响。
+   */
+  async resetToApparelDefaults() {
+    let insertedBgs = 0;
+    let insertedQas = 0;
+    let remappedScripts = 0;
+
+    await this.db.tx(async (client) => {
+      await client.query(`DELETE FROM buyer_bg`);
+      await client.query(`DELETE FROM buyer_qa`);
+      await client.query(`DELETE FROM categories WHERE type IN ('bg', 'qa')`);
+
+      for (const [idx, name] of (CATEGORY_SETS.bg || []).entries()) {
+        await client.query(
+          `INSERT INTO categories (type, name, sort) VALUES ('bg', $1, $2)`,
+          [name, idx + 1],
+        );
+      }
+      for (const [idx, name] of (CATEGORY_SETS.qa || []).entries()) {
+        await client.query(
+          `INSERT INTO categories (type, name, sort) VALUES ('qa', $1, $2)`,
+          [name, idx + 1],
+        );
+      }
+
+      const newBgs: Array<{ id: number; name: string; category: string }> = [];
+      for (const bg of BACKGROUNDS) {
+        const res = await client.query<{ id: number }>(
+          `INSERT INTO buyer_bg (name, description, category) VALUES ($1, $2, $3) RETURNING id`,
+          [bg.name, bg.description, bg.category],
+        );
+        newBgs.push({ id: Number(res.rows[0].id), name: bg.name, category: bg.category });
+        insertedBgs += 1;
+      }
+
+      const newQas: Array<{ id: number; templateName: string; stage: string; category: string }> = [];
+      for (const qa of QAS) {
+        const res = await client.query<{ id: number }>(
+          `INSERT INTO buyer_qa (template_name, question, question_list, accepted_answer, key_points, stage, category)
+           VALUES ($1, $2, $3::jsonb, $4, $5::jsonb, $6, $7) RETURNING id`,
+          [
+            qa.template_name,
+            qa.question,
+            JSON.stringify(qa.question_list),
+            qa.accepted_answer,
+            JSON.stringify(qa.key_points),
+            qa.stage,
+            qa.category,
+          ],
+        );
+        newQas.push({
+          id: Number(res.rows[0].id),
+          templateName: qa.template_name,
+          stage: qa.stage,
+          category: qa.category,
+        });
+        insertedQas += 1;
+      }
+
+      // 将存量剧本的 bg_id / qa_id 平滑重映射到新生成的服装通用素材，避免悬空外键
+      const defaultPresaleBgId = newBgs.find((b) => b.category !== '售后情境')?.id ?? newBgs[0]?.id;
+      const defaultAftersaleBgId = newBgs.find((b) => b.category === '售后情境')?.id ?? defaultPresaleBgId;
+      const presaleQas = newQas.filter((q) => q.stage !== 'aftersale');
+      const aftersaleQas = newQas.filter((q) => q.stage === 'aftersale');
+
+      const existingScripts = await client.query<{ id: number; name: string; stage: string }>(
+        `SELECT id, name, stage FROM scripts ORDER BY id ASC`,
+      );
+      for (const [idx, s] of (existingScripts.rows || []).entries()) {
+        const isAftersale = s.stage === 'aftersale';
+        const pool = isAftersale && aftersaleQas.length ? aftersaleQas : presaleQas;
+        const scriptName = String(s.name || '');
+        const matchedQa =
+          pool.find((q) => scriptName.includes(q.templateName) || q.templateName.includes(scriptName)) ||
+          pool[idx % Math.max(1, pool.length)] ||
+          newQas[0];
+        const targetBgId = isAftersale ? defaultAftersaleBgId : defaultPresaleBgId;
+        if (matchedQa && targetBgId) {
+          await client.query(
+            `UPDATE scripts SET bg_id = $2, qa_id = $3, updated_at = now() WHERE id = $1`,
+            [Number(s.id), targetBgId, matchedQa.id],
+          );
+          remappedScripts += 1;
+        }
+      }
+    });
+
+    return {
+      success: true,
+      backgrounds: insertedBgs,
+      contents: insertedQas,
+      remappedScripts,
+    };
+  }
+
+  /** 一次性启动钩子：部署上线后自动清空旧背景/旧问题库并重生成服装类目通用素材（幂等仅执行一次）。 */
+  async ensureApparelDefaultsResetOnce(): Promise<void> {
+    const migrationKey = 'apparel_materials_reset_v1';
+    try {
+      await this.db.query(
+        `CREATE TABLE IF NOT EXISTS data_migrations (
+          name VARCHAR(80) PRIMARY KEY,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+      );
+      const claimed = await this.db.many<{ name: string }>(
+        `INSERT INTO data_migrations (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING name`,
+        [migrationKey],
+      );
+      if (!claimed.length) return;
+      const result = await this.resetToApparelDefaults();
+      Logger.log(
+        `已完成一次性服装类目通用素材库重置：背景 ${result.backgrounds} 条、咨询内容 ${result.contents} 条、平滑重映射存量剧本 ${result.remappedScripts} 个`,
+        'MaterialsService',
+      );
+    } catch (err) {
+      Logger.error(`一次性服装素材库重置失败: ${(err as Error).message}`, 'MaterialsService');
+    }
   }
 
   /* ---------------- 分类 ---------------- */

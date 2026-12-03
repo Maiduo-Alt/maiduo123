@@ -71,6 +71,7 @@ export default function Backgrounds() {
   const [dedupKeepByGroup, setDedupKeepByGroup] = useState<Record<string, number>>({});
   const [dedupRemoveIds, setDedupRemoveIds] = useState<number[]>([]);
   const [dedupIntraIds, setDedupIntraIds] = useState<number[]>([]);
+  const [resettingDefaults, setResettingDefaults] = useState(false);
 
   const [keyword, setKeyword] = useState('');
   const [creatorId, setCreatorId] = useState<number | null>(null);
@@ -529,6 +530,23 @@ export default function Backgrounds() {
     }
   };
 
+  const resetToApparelDefaults = async () => {
+    setResettingDefaults(true);
+    try {
+      const res = await api<any>('/materials/reset-apparel-defaults', { method: 'POST' });
+      message.success(
+        `已清空并重新生成服装类目通用素材：背景 ${res.backgrounds} 条、咨询内容 ${res.contents} 条${res.remappedScripts ? `（已自动平滑重映射 ${res.remappedScripts} 个存量剧本）` : ''}`,
+      );
+      setActiveCategory('');
+      setSelectedIds([]);
+      await load('');
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setResettingDefaults(false);
+    }
+  };
+
   const remove = async (type: 'bg' | 'qa', ids: number[]) => {
     try {
       await api(`/${type === 'bg' ? 'backgrounds' : 'contents'}/batch-delete`, { method: 'POST', body: { ids } });
@@ -656,6 +674,18 @@ export default function Backgrounds() {
             <Button danger disabled={!selectedIds.length} onClick={batchRemove}>
               批量删除{tab === 'bg' ? '咨询背景' : '咨询内容'}
             </Button>
+            <Popconfirm
+              title="重置为服装类目通用素材库？"
+              description="将清空现有全部买家咨询背景与买家咨询内容，并重新生成无重复的服装类目通用库（材质类问题在回复页面按商品库材质动态生成）。历史训练记录不受影响。"
+              okText="确认清空并重生成"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={resetToApparelDefaults}
+            >
+              <Button icon={<ReloadOutlined />} loading={resettingDefaults}>
+                重置为服装通用库
+              </Button>
+            </Popconfirm>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               共 {total} 条记录
             </Typography.Text>

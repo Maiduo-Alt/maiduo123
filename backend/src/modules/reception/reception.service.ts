@@ -39,6 +39,7 @@ import {
 } from '../../domain/business-actions';
 import { isLevelAllowedByTask, isScriptInTaskScope } from '../../domain/task-scope';
 import { isProductCompatibleWithQuestions } from '../../domain/product-consistency';
+import { materializeQuestionsForSession, materializeQuestionWithProduct } from '../../domain/product-material';
 import { conversationTopic, evaluateSemanticReply, getGoalProgress, isNaturalClosingReply, selectNextQuestion } from '../../domain/semantic-goals';
 import { createMinimumRoundQuestion, mixQuestionSeq, normalizeLegacyQuestionSeq } from '../../domain/question-seq';
 import { ORDER_AFTERSALE_QUESTIONS, PRESALE_PRODUCT_QUESTIONS } from '../../db/seed-content';
@@ -538,10 +539,11 @@ export class ReceptionService implements OnModuleInit {
         customerGoal: undefined,
         automaticEvaluation: true,
       }));
-      const questions = process.env.NODE_ENV === 'test'
+      const rawQuestions = process.env.NODE_ENV === 'test'
         ? mixedQuestions
         : shuffleFlexibleQuestions(mixedQuestions, Math.floor(rng() * 1e9) + i * 97 + 31);
-      const product = await this.pickProduct(script.id, questions);
+      const product = await this.pickProduct(script.id, rawQuestions);
+      const questions = materializeQuestionsForSession(rawQuestions, product);
       const joinDelaySec =
         i >= activeSlots
           ? 0
@@ -1072,9 +1074,12 @@ export class ReceptionService implements OnModuleInit {
     const behavior = this.styleBehavior[session.style_code] || this.styleBehavior.friendly;
     const templates = question.conversationPlan?.promptTemplates?.filter(Boolean) || [];
     const promptRng = createRng(sessionId * 131 + nextSeq * 17);
-    const rawPrompt = templates.length > 1 && process.env.NODE_ENV !== 'test'
-      ? templates[Math.floor(promptRng() * templates.length)]
-      : (templates[0] || question.baseQuestion || question.question);
+    const rawPrompt = materializeQuestionWithProduct(
+      templates.length > 1 && process.env.NODE_ENV !== 'test'
+        ? templates[Math.floor(promptRng() * templates.length)]
+        : (templates[0] || question.baseQuestion || question.question),
+      session.products?.[0],
+    );
     const nextTopic = conversationTopic(question);
     const isTopicTransition =
       session.current_seq > 0 &&

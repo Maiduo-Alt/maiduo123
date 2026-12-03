@@ -123,4 +123,11 @@ export class MaterialsController {
   removeCategory(@Param('id') id: string) {
     return this.materials.removeCategory(Number(id));
   }
+
+  /** 清空现有买家咨询背景与买家咨询内容，重新生成服装类目通用素材库（材质动态按商品库生成）。 */
+  @Roles('admin', 'leader')
+  @Post('materials/reset-apparel-defaults')
+  resetApparelDefaults() {
+    return this.materials.resetToApparelDefaults();
+  }
 }
