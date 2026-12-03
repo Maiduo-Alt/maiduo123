@@ -39,6 +39,19 @@ export class MaterialsController {
     return this.materials.exportContents(query);
   }
 
+  /** 问题库智能查重：扫描完全重复、高度相似及条目内重复问句。 */
+  @Get('contents/duplicates')
+  findDuplicateContents(@Query() query: any) {
+    return this.materials.findDuplicateContents(query);
+  }
+
+  /** 问题库安全去重：事务内自动迁移剧本引用至保留条目后删除重复项，并可选清理条目内重复句。 */
+  @Roles('admin', 'leader')
+  @Post('contents/deduplicate')
+  deduplicateContents(@Body() body: any) {
+    return this.materials.deduplicateContents(body || {});
+  }
+
   @Roles('admin', 'leader')
   @Post('contents/batch-import')
   batchImportContents(@Body() body: any, @CurrentUser() user: AuthUser) {

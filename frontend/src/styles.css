@@ -2647,4 +2647,99 @@ body {
   line-height: 1.5;
 }
 
+/* ---------- 问题库智能查重与一键去重 ---------- */
+.qa-dedup-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: var(--fx-subtle, #f7f9fc);
+  border: 1px solid var(--fx-line, #e8edf5);
+}
 
+.qa-dedup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.qa-dedup-group {
+  border: 1px solid var(--fx-line, #e8edf5);
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.qa-dedup-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: #fafbfd;
+  border-bottom: 1px solid var(--fx-line, #e8edf5);
+}
+
+.qa-dedup-items {
+  display: flex;
+  flex-direction: column;
+}
+
+.qa-dedup-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid #f1f4f9;
+  transition: background 0.15s;
+}
+
+.qa-dedup-item:last-child {
+  border-bottom: none;
+}
+
+.qa-dedup-item.keep {
+  background: #f6ffed;
+}
+
+.qa-dedup-item.remove {
+  background: #fff2f0;
+}
+
+.qa-dedup-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.qa-dedup-item-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  color: var(--fx-text, #1d2129);
+}
+
+.qa-dedup-item-question {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--fx-text-2, #4e5969);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.qa-dedup-intra-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fffbe6;
+  border: 1px solid #ffe58f;
+}

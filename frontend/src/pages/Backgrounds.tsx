@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import {
   Alert,
   Button,
+  Checkbox,
   Dropdown,
+  Empty,
   Form,
   Input,
   Modal,
@@ -11,6 +13,7 @@ import {
   Segmented,
   Select,
   Space,
+  Spin,
   Table,
   Tag,
   Typography,
@@ -20,9 +23,11 @@ import {
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
+  ClearOutlined,
   DeleteOutlined,
   DownloadOutlined,
   PlusOutlined,
+  ReloadOutlined,
   UploadOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
@@ -56,6 +61,16 @@ export default function Backgrounds() {
   const [qaImportMode, setQaImportMode] = useState<'skip' | 'overwrite'>('skip');
   const [qaImportText, setQaImportText] = useState('');
   const [qaImporting, setQaImporting] = useState(false);
+  /** 问题库智能查重与一键去重弹窗状态 */
+  const [dedupOpen, setDedupOpen] = useState(false);
+  const [dedupLoading, setDedupLoading] = useState(false);
+  const [dedupSubmitting, setDedupSubmitting] = useState(false);
+  const [dedupLevel, setDedupLevel] = useState<'similar' | 'high' | 'exact'>('similar');
+  const [dedupOnlyCurrentCat, setDedupOnlyCurrentCat] = useState(false);
+  const [dedupReport, setDedupReport] = useState<any>(null);
+  const [dedupKeepByGroup, setDedupKeepByGroup] = useState<Record<string, number>>({});
+  const [dedupRemoveIds, setDedupRemoveIds] = useState<number[]>([]);
+  const [dedupIntraIds, setDedupIntraIds] = useState<number[]>([]);
 
   const [keyword, setKeyword] = useState('');
   const [creatorId, setCreatorId] = useState<number | null>(null);
@@ -378,6 +393,142 @@ export default function Backgrounds() {
     }
   };
 
+  const loadDuplicates = async (
+    level: 'similar' | 'high' | 'exact' = dedupLevel,
+    onlyCurrentCat: boolean = dedupOnlyCurrentCat,
+  ) => {
+    setDedupLoading(true);
+    try {
+      const report = await api<any>('/contents/duplicates', {
+        query: {
+          level,
+          category: onlyCurrentCat && activeCategory ? activeCategory : undefined,
+        },
+      });
+      setDedupReport(report);
+      const keepMap: Record<string, number> = {};
+      const defaultRemove: number[] = [];
+      for (const g of report?.groups || []) {
+        keepMap[g.groupId] = g.recommendedKeepId;
+        if (g.level === 'exact' || g.level === 'high') {
+          for (const item of g.items || []) {
+            if (item.id !== g.recommendedKeepId) {
+              defaultRemove.push(item.id);
+            }
+          }
+        }
+      }
+      setDedupKeepByGroup(keepMap);
+      setDedupRemoveIds(defaultRemove);
+      setDedupIntraIds((report?.intraDuplicates || []).map((item: any) => item.id));
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setDedupLoading(false);
+    }
+  };
+
+  const openDedupModal = () => {
+    setDedupOpen(true);
+    setDedupOnlyCurrentCat(false);
+    loadDuplicates(dedupLevel, false);
+  };
+
+  const applyDedupPreset = (preset: 'all' | 'high' | 'exact' | 'none') => {
+    const groups: any[] = dedupReport?.groups || [];
+    if (preset === 'none') {
+      setDedupRemoveIds([]);
+      setDedupIntraIds([]);
+      return;
+    }
+    const nextIds: number[] = [];
+    for (const g of groups) {
+      const include =
+        preset === 'all' ||
+        (preset === 'high' && (g.level === 'exact' || g.level === 'high')) ||
+        (preset === 'exact' && g.level === 'exact');
+      if (!include) continue;
+      const keepId = dedupKeepByGroup[g.groupId] ?? g.recommendedKeepId;
+      for (const item of g.items || []) {
+        if (item.id !== keepId) nextIds.push(item.id);
+      }
+    }
+    setDedupRemoveIds(nextIds);
+    if (preset === 'all' || preset === 'high') {
+      setDedupIntraIds((dedupReport?.intraDuplicates || []).map((item: any) => item.id));
+    }
+  };
+
+  const setGroupKeep = (group: any, nextKeepId: number) => {
+    const prevKeepId = dedupKeepByGroup[group.groupId] ?? group.recommendedKeepId;
+    setDedupKeepByGroup((prev) => ({ ...prev, [group.groupId]: nextKeepId }));
+    setDedupRemoveIds((prev) => {
+      const next = prev.filter((id) => id !== nextKeepId);
+      if (prevKeepId && prevKeepId !== nextKeepId && !next.includes(prevKeepId)) {
+        next.push(prevKeepId);
+      }
+      return next;
+    });
+  };
+
+  const toggleDedupRemove = (itemId: number, checked: boolean) => {
+    setDedupRemoveIds((prev) => {
+      if (checked) return prev.includes(itemId) ? prev : [...prev, itemId];
+      return prev.filter((id) => id !== itemId);
+    });
+  };
+
+  const dedupSummary = (() => {
+    const removeSet = new Set(dedupRemoveIds);
+    let deleteCount = 0;
+    let migrateScriptCount = 0;
+    const merges: Array<{ keepId: number; removeIds: number[] }> = [];
+    for (const g of dedupReport?.groups || []) {
+      const keepId = dedupKeepByGroup[g.groupId] ?? g.recommendedKeepId;
+      const removeIds: number[] = [];
+      for (const item of g.items || []) {
+        if (item.id !== keepId && removeSet.has(item.id)) {
+          removeIds.push(item.id);
+          deleteCount += 1;
+          migrateScriptCount += Number(item.scriptCount || 0);
+        }
+      }
+      if (removeIds.length) {
+        merges.push({ keepId, removeIds });
+      }
+    }
+    const cleanIntraIds = dedupIntraIds.filter((id) => !removeSet.has(id));
+    return { merges, deleteCount, migrateScriptCount, cleanIntraIds };
+  })();
+
+  const submitDeduplicate = async () => {
+    if (!dedupSummary.merges.length && !dedupSummary.cleanIntraIds.length) {
+      message.warning('请先勾选至少一条要删除的重复问题或要清理的内部重复句');
+      return;
+    }
+    setDedupSubmitting(true);
+    try {
+      const res = await api<any>('/contents/deduplicate', {
+        method: 'POST',
+        body: {
+          merges: dedupSummary.merges,
+          cleanIntraIds: dedupSummary.cleanIntraIds,
+        },
+      });
+      const parts: string[] = [];
+      if (res.deletedCount > 0) parts.push(`已删除 ${res.deletedCount} 条重复问题`);
+      if (res.migratedScripts > 0) parts.push(`自动迁移 ${res.migratedScripts} 个剧本引用`);
+      if (res.cleanedIntraCount > 0) parts.push(`清理 ${res.cleanedIntraCount} 条内部重复句`);
+      message.success(parts.length ? parts.join('，') : '去重完成');
+      setSelectedIds([]);
+      await Promise.all([load(), loadDuplicates(dedupLevel, dedupOnlyCurrentCat)]);
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setDedupSubmitting(false);
+    }
+  };
+
   const remove = async (type: 'bg' | 'qa', ids: number[]) => {
     try {
       await api(`/${type === 'bg' ? 'backgrounds' : 'contents'}/batch-delete`, { method: 'POST', body: { ids } });
@@ -474,6 +625,9 @@ export default function Backgrounds() {
             </Button>
             {tab === 'qa' && (
               <>
+                <Button icon={<ClearOutlined />} onClick={openDedupModal}>
+                  查重与去重
+                </Button>
                 <Button
                   icon={<UploadOutlined />}
                   onClick={() => {
@@ -1047,6 +1201,267 @@ export default function Backgrounds() {
           }
           style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5 }}
         />
+      </Modal>
+
+      {/* 问题库智能查重与一键去重 */}
+      <Modal
+        open={dedupOpen}
+        title="问题库智能查重与一键去重"
+        onCancel={() => !dedupSubmitting && setDedupOpen(false)}
+        width={940}
+        destroyOnClose
+        footer={
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {dedupSummary.deleteCount > 0 || dedupSummary.cleanIntraIds.length > 0 ? (
+                <>
+                  即将删除 <Typography.Text strong type="danger">{dedupSummary.deleteCount}</Typography.Text> 条重复问题
+                  {dedupSummary.migrateScriptCount > 0 && (
+                    <>，自动迁移 <Typography.Text strong>{dedupSummary.migrateScriptCount}</Typography.Text> 个剧本引用</>
+                  )}
+                  {dedupSummary.cleanIntraIds.length > 0 && (
+                    <>，清理 <Typography.Text strong>{dedupSummary.cleanIntraIds.length}</Typography.Text> 条内部重复问句</>
+                  )}
+                </>
+              ) : (
+                '请勾选要删除的重复问题，或选择下方内部重复句清理'
+              )}
+            </Typography.Text>
+            <Space>
+              <Button disabled={dedupSubmitting} onClick={() => setDedupOpen(false)}>
+                关闭
+              </Button>
+              <Popconfirm
+                title="确认执行问题库去重？"
+                description={
+                  dedupSummary.migrateScriptCount > 0
+                    ? `将删除 ${dedupSummary.deleteCount} 条重复问题，并把 ${dedupSummary.migrateScriptCount} 个剧本的引用自动迁移到每组保留条目（历史训练记录不受影响）。`
+                    : `将删除 ${dedupSummary.deleteCount} 条重复问题${dedupSummary.cleanIntraIds.length ? `并清理 ${dedupSummary.cleanIntraIds.length} 条内部重复句` : ''}，此操作不可撤销。`
+                }
+                okText="确认去重"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                disabled={dedupSubmitting || (dedupSummary.deleteCount === 0 && dedupSummary.cleanIntraIds.length === 0)}
+                onConfirm={submitDeduplicate}
+              >
+                <Button
+                  type="primary"
+                  danger
+                  loading={dedupSubmitting}
+                  disabled={dedupSummary.deleteCount === 0 && dedupSummary.cleanIntraIds.length === 0}
+                >
+                  确认执行去重
+                </Button>
+              </Popconfirm>
+            </Space>
+          </div>
+        }
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="安全去重说明：每组保留 1 条主问题，删除其余重复条目时，系统会在事务内自动把相关剧本的引用迁移到保留条目，不会导致剧本失效，也不会影响历史训练报告。"
+        />
+
+        <div className="qa-dedup-toolbar">
+          <Space wrap size={8}>
+            <Segmented
+              size="small"
+              value={dedupLevel}
+              onChange={(val) => {
+                const next = val as 'similar' | 'high' | 'exact';
+                setDedupLevel(next);
+                loadDuplicates(next, dedupOnlyCurrentCat);
+              }}
+              options={[
+                { value: 'similar', label: '全部可疑重复' },
+                { value: 'high', label: '完全重复 + 高度相似' },
+                { value: 'exact', label: '仅完全重复' },
+              ]}
+            />
+            {activeCategory && (
+              <Checkbox
+                checked={dedupOnlyCurrentCat}
+                onChange={(e) => {
+                  setDedupOnlyCurrentCat(e.target.checked);
+                  loadDuplicates(dedupLevel, e.target.checked);
+                }}
+              >
+                仅查当前分类「{activeCategory}」
+              </Checkbox>
+            )}
+          </Space>
+          <Space wrap size={6}>
+            <Button size="small" onClick={() => applyDedupPreset('all')} disabled={dedupLoading}>
+              全选可删
+            </Button>
+            <Button size="small" onClick={() => applyDedupPreset('high')} disabled={dedupLoading}>
+              仅选高置信
+            </Button>
+            <Button size="small" onClick={() => applyDedupPreset('exact')} disabled={dedupLoading}>
+              仅选完全重复
+            </Button>
+            <Button size="small" onClick={() => applyDedupPreset('none')} disabled={dedupLoading}>
+              清空勾选
+            </Button>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={dedupLoading}
+              onClick={() => loadDuplicates(dedupLevel, dedupOnlyCurrentCat)}
+            >
+              重新扫描
+            </Button>
+          </Space>
+        </div>
+
+        <Spin spinning={dedupLoading} tip="正在扫描问题库重复项...">
+          {dedupReport && (
+            <div style={{ marginBottom: 10, fontSize: 12, color: '#64748b' }}>
+              已扫描 <Typography.Text strong>{dedupReport.totalContents}</Typography.Text> 条问题，发现{' '}
+              <Typography.Text strong>{dedupReport.duplicateGroupCount}</Typography.Text> 组重复（可清理{' '}
+              <Typography.Text strong type="danger">{dedupReport.removableCount}</Typography.Text> 条），另有{' '}
+              <Typography.Text strong>{dedupReport.intraDuplicateCount}</Typography.Text> 条存在单条内部重复问句。
+            </div>
+          )}
+
+          {!dedupLoading && (!dedupReport || (!dedupReport.groups?.length && !dedupReport.intraDuplicates?.length)) ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description="当前扫描条件下未发现重复问题，问题库非常干净"
+              style={{ padding: '28px 0' }}
+            />
+          ) : (
+            <>
+              {(dedupReport?.groups || []).length > 0 && (
+                <div className="qa-dedup-list">
+                  {(dedupReport.groups as any[]).map((group, idx) => {
+                    const keepId = dedupKeepByGroup[group.groupId] ?? group.recommendedKeepId;
+                    const levelMeta =
+                      group.level === 'exact'
+                        ? { color: 'red', label: '完全重复' }
+                        : group.level === 'high'
+                          ? { color: 'orange', label: '高度相似' }
+                          : { color: 'blue', label: '主题重叠' };
+                    return (
+                      <div key={group.groupId} className="qa-dedup-group">
+                        <div className="qa-dedup-group-head">
+                          <Space size={6} wrap>
+                            <Tag color={levelMeta.color} style={{ marginInlineEnd: 0 }}>
+                              {levelMeta.label}
+                            </Tag>
+                            <Typography.Text strong style={{ fontSize: 13 }}>
+                              第 {idx + 1} 组（{group.items.length} 条）
+                            </Typography.Text>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              {group.reason} · 相似度 {Math.round(Number(group.similarity || 0) * 100)}%
+                            </Typography.Text>
+                          </Space>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            单选「保留」作为主条目，勾选其余条目删除
+                          </Typography.Text>
+                        </div>
+                        <div className="qa-dedup-items">
+                          {(group.items as any[]).map((item) => {
+                            const isKeep = item.id === keepId;
+                            const isRemove = !isKeep && dedupRemoveIds.includes(item.id);
+                            return (
+                              <div
+                                key={item.id}
+                                className={`qa-dedup-item ${isKeep ? 'keep' : isRemove ? 'remove' : ''}`}
+                              >
+                                <Space size={8} style={{ paddingTop: 2 }}>
+                                  <Radio
+                                    checked={isKeep}
+                                    onChange={() => setGroupKeep(group, item.id)}
+                                  >
+                                    保留
+                                  </Radio>
+                                  <Checkbox
+                                    disabled={isKeep}
+                                    checked={isRemove}
+                                    onChange={(e) => toggleDedupRemove(item.id, e.target.checked)}
+                                  >
+                                    删除
+                                  </Checkbox>
+                                </Space>
+                                <div className="qa-dedup-item-main">
+                                  <div className="qa-dedup-item-title">
+                                    <span>#{item.id} {item.templateName}</span>
+                                    {item.id === group.recommendedKeepId && (
+                                      <Tag color="green" style={{ marginInlineEnd: 0 }}>推荐保留</Tag>
+                                    )}
+                                    <Tag style={{ marginInlineEnd: 0 }}>
+                                      {item.stage === 'aftersale' ? '售后' : '售前'}
+                                    </Tag>
+                                    <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
+                                      {item.category}
+                                    </Tag>
+                                    <Tag style={{ marginInlineEnd: 0 }}>{item.roundCount} 轮问句</Tag>
+                                    {item.scriptCount > 0 && (
+                                      <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                                        关联 {item.scriptCount} 个剧本
+                                      </Tag>
+                                    )}
+                                  </div>
+                                  <div className="qa-dedup-item-question">{item.question}</div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {(dedupReport?.intraDuplicates || []).length > 0 && (
+                <div className="qa-dedup-intra-box">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <Typography.Text strong style={{ fontSize: 13 }}>
+                      单条内部重复问句清理（{dedupReport.intraDuplicates.length} 条）
+                    </Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      自动移除同一条问题库中反复出现的相同问句，并保持核心得分点对齐
+                    </Typography.Text>
+                  </div>
+                  <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                    {(dedupReport.intraDuplicates as any[]).map((item) => {
+                      const willBeDeleted = dedupRemoveIds.includes(item.id);
+                      return (
+                        <div key={item.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12 }}>
+                          <Checkbox
+                            disabled={willBeDeleted}
+                            checked={!willBeDeleted && dedupIntraIds.includes(item.id)}
+                            onChange={(e) => {
+                              setDedupIntraIds((prev) =>
+                                e.target.checked
+                                  ? (prev.includes(item.id) ? prev : [...prev, item.id])
+                                  : prev.filter((id) => id !== item.id),
+                              );
+                            }}
+                          />
+                          <div>
+                            <Typography.Text strong>
+                              #{item.id} {item.templateName}
+                            </Typography.Text>{' '}
+                            <Tag style={{ marginInlineEnd: 4 }}>{item.category}</Tag>
+                            <Typography.Text type="secondary">
+                              {item.originalCount} 轮 → {item.cleanedCount} 轮，将移除重复句：
+                              {(item.removedQuestions || []).join(' / ')}
+                            </Typography.Text>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </Space>
+                </div>
+              )}
+            </>
+          )}
+        </Spin>
       </Modal>
 
       {/* 新建维度 / 给维度加可选值（客户 2026-10-10 多维分类） */}
