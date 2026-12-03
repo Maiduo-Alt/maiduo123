@@ -576,7 +576,7 @@ export class ReceptionService implements OnModuleInit {
           joinAt.toISOString(),
           styleRow?.emotion_base ?? 20,
           initialState,
-          initialState === 'wait' ? joinAt.toISOString() : null,
+          null,
         ]
       );
       // 开局就按「第一个问题的订单状态」生成订单：售前=待支付/待发货，售后=已发货
@@ -808,7 +808,7 @@ export class ReceptionService implements OnModuleInit {
       const joinDelay = Math.round(minDelay + Math.random() * (maxDelay - minDelay)) * 1000;
       const joinAt = new Date(Date.now() + joinDelay);
       const claimed = await this.db.query<{ id: number }>(
-        `UPDATE sessions SET state = 'wait', join_at = $2, last_buyer_at = now() WHERE id = $1 AND state = 'pending' RETURNING id`,
+        `UPDATE sessions SET state = 'wait', join_at = $2, last_buyer_at = NULL WHERE id = $1 AND state = 'pending' RETURNING id`,
         [next.id, joinAt.toISOString()],
       );
       if (claimed && Array.isArray(claimed.rows) && claimed.rows.length === 0) continue;
@@ -1120,9 +1120,8 @@ export class ReceptionService implements OnModuleInit {
     );
     const order = this.buildOrder(sessionId, orderStage, Date.parse(String(session.join_at)), session.products?.[0] ?? null, inferQuantityFromTexts(buyerTexts.map((row) => row.content)));
     const expectedSeq = next.skippedSeqs.length !== (session.skipped_seqs || []).length ? nextSeq - 1 : session.current_seq;
-    const nextLastBuyerAt = session.current_seq === 0 && !session.first_reply_at && session.last_buyer_at
-      ? session.last_buyer_at
-      : new Date().toISOString();
+    // 首轮响应计时严格从买家首条消息实际落库/推送时刻开始，不再把进线延迟 joinDelay 算作客服首响耗时
+    const nextLastBuyerAt = new Date().toISOString();
     const pushedQuestion = await this.db.tx(async (client) => {
       const claimed = await client.query<{ id: number }>(
         `UPDATE sessions SET current_seq = $2, state = 'serving', last_buyer_at = $4, follow_ups = 0, opener_pending = false
@@ -1754,6 +1753,8 @@ export class ReceptionService implements OnModuleInit {
               : (modelResult.decisionSource === 'perfunctory-wait' || modelResult.decisionSource === 'greeting-only')
                 ? 'perfunctory' as const
                 : 'hedge' as const,
+            ...(modelResult.reason ? { reason: modelResult.reason } : {}),
+            ...(modelResult.decisionSource ? { decisionSource: modelResult.decisionSource } : {}),
           }
         : ruleAssessment;
 
@@ -2205,12 +2206,94 @@ export class ReceptionService implements OnModuleInit {
     });
   }
 
-  private async waitForGradingJobs(sessionId: number) {
+  private async waitForGradingJobs(sessionId: number, maxWaitMs = process.env.NODE_ENV === 'test' ? 60000 : 8000) {
+    const deadline = Date.now() + maxWaitMs;
     while (true) {
       const jobs = this.gradingJobs.get(sessionId);
       const bgJob = this.backgroundJobs.get(sessionId);
       if ((!jobs || jobs.size === 0) && !bgJob) return;
-      await Promise.allSettled([...(jobs || []), ...(bgJob ? [bgJob] : [])]);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        this.logger.warn(`结算等待后台质检超过 ${maxWaitMs}ms，触发规则兜底收口 session=${sessionId}`);
+        await this.finalizePendingMessagesFallback(sessionId);
+        return;
+      }
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const timeoutPromise = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), remaining);
+      });
+      const settled = await Promise.race([
+        Promise.allSettled([...(jobs || []), ...(bgJob ? [bgJob] : [])]).then(() => 'done' as const),
+        timeoutPromise,
+      ]);
+      if (timer) clearTimeout(timer);
+      if (settled === 'timeout') {
+        this.logger.warn(`结算等待后台质检超时(${maxWaitMs}ms)，立即对滞留消息执行规则兜底 session=${sessionId}`);
+        await this.finalizePendingMessagesFallback(sessionId);
+        return;
+      }
+    }
+  }
+
+  /** 若 /finish 时仍有后台慢模型判定未落库，按本地规则快速收口，避免 HTTP 请求长耗时或 ReadTimeout。 */
+  private async finalizePendingMessagesFallback(sessionId: number): Promise<void> {
+    const session = await this.loadSession(sessionId);
+    if (!session) return;
+    const pendingRows = await this.db.many<{ id: number; content: string; seq: number; rule_result: any }>(
+      `SELECT id, content, seq, rule_result FROM messages
+       WHERE session_id = $1 AND sender = 'agent' AND rule_result->>'judgmentState' = 'pending'
+       ORDER BY id ASC`,
+      [sessionId],
+    );
+    for (const row of pendingRows) {
+      const qSeq = Number(row.rule_result?.questionSeq ?? row.seq);
+      const qObj = (session.questions || []).find((q) => q.seq === qSeq);
+      const text = String(row.content || '');
+      const question = qObj?.question || '';
+      const fallbackAssessment = assessAutomaticReply({
+        question,
+        keyPoints: qObj?.keyPoints || [],
+        reply: text,
+        buyerText: question,
+      }, 2);
+      const perfunctoryHit = isPerfunctory({ question, keyPoints: [], reply: text, buyerText: question }) || isGreetingOnlyReply(text);
+      const waitOrPromiseHit = isOnlyPromiseOrWaitReply(text) || isPendingVerification(text);
+      const strippedLength = text.replace(/[\s~～!！?？。，,、.…—\-_=+*#@$%^&()（）\[\]【】"'’“”：:;；]/g, '').length;
+      const rejected = perfunctoryHit
+        || waitOrPromiseHit
+        || fallbackAssessment.status === 'unsupported'
+        || (!fallbackAssessment.pass && (isHedge(text) || strippedLength < 6));
+      const passed = !rejected;
+      const ruleResult = {
+        questionSeq: qSeq,
+        semanticOnly: true,
+        judgmentVersion: 2,
+        replyAssessment: {
+          source: 'finish-timeout-fallback',
+          status: passed ? 'resolved' : waitOrPromiseHit ? 'pending' : 'unanswered',
+          reason: passed
+            ? (fallbackAssessment.pass ? fallbackAssessment.reason : '结算时后台模型繁忙，按实质回复兜底通过')
+            : perfunctoryHit
+              ? '回复仅为敷衍或招呼话术，未正面解答买家问题'
+              : waitOrPromiseHit
+                ? '仅让买家等待或承诺稍后核实，未给出实际答复'
+                : (fallbackAssessment.reason || '回复未正面解答买家问题'),
+          evidence: passed ? [text] : [],
+          missing: [],
+        },
+        hitPoints: [],
+        semanticEvaluation: { goalMatches: [], riskItems: [] },
+        judge: {
+          pass: passed,
+          signal: passed ? 'key-point' as const : perfunctoryHit ? 'perfunctory' as const : 'hedge' as const,
+          reason: passed ? '结算规则兜底通过' : '结算规则兜底未通过',
+          decisionSource: 'finish-timeout-fallback',
+        },
+      };
+      await this.db.query(
+        `UPDATE messages SET rule_result = $2::jsonb WHERE id = $1 AND rule_result->>'judgmentState' = 'pending'`,
+        [row.id, JSON.stringify(ruleResult)],
+      );
     }
   }
 

@@ -16,9 +16,25 @@ function stripLeadingNoiseLines(raw: string): string {
   return lines.join('\n');
 }
 
+/**
+ * 剥离剧本首轮带入的背景人设开场白（如「小个子平时买衣服最怕压身高，」「我买衣服比较看重面料质感和细节做工，」），
+ * 让本地规则聚焦于本轮核心提问意图，不被无关人设词触发 exclude 或误导判定。
+ */
+const PERSONA_LEAD_IN_RE =
+  /^(?:(?:亲爱的|亲亲|亲|您好|你好|哈喽|请问|麻烦问一下|想问一下)[，,、\s]*)*(?:(?:小个子|高个子|我身高\s*\d+|我平时|我买衣服|我最近|最近换季|平时上班|平时通勤|准备带去|打算买来|打算周末|这次想买|我是偏|我是梨形|我是苹果型|产后小肚腩|快过节了|急着穿)[^？?。！!\n]{4,28}[，,]\s*)+/u;
+
+function stripPersonaLeadIn(text: string): string {
+  const stripped = String(text || '').replace(PERSONA_LEAD_IN_RE, '').trim();
+  // 只有剥离后仍保留完整核心问句（>= 6 字）时才采用，避免误删本身就是核心问句的内容
+  return stripped.length >= 6 ? stripped : text;
+}
+
 function normalizeQuestion(raw: string): string {
-  return stripBuyerQuestionWrapper(stripLeadingNoiseLines(raw))
+  const unwrapped = stripBuyerQuestionWrapper(stripLeadingNoiseLines(raw))
     .replace(/^(?:亲|您好|你好|在吗|有人吗|在不在)(?:[，,？?！!\s\n]+)+/u, '')
+    .replace(/[？?。、，！!\s]+$/u, '');
+  return stripPersonaLeadIn(unwrapped)
+    .replace(/^(?:亲|您好|你好|请问|麻烦问一下|想问一下)(?:[，,？?！!\s\n]+)+/u, '')
     .replace(/[？?。、，！!\s]+$/u, '');
 }
 
@@ -361,7 +377,7 @@ function assessCraftAndAfterSale(input: ModelReceptionInput): ModelReceptionResu
   if (/[\n；;？?]|发货|物流|尺码|换码|色差|面料|含棉|聚酯|机洗|干洗|外套|鞋/u.test(question)) return undefined;
 
   const isEdgeCraft = /包边|锁边/u.test(question);
-  const isStitching = /走线|缝线|车线/u.test(question) && /整齐|怎么样|如何|线头/u.test(question);
+  const isStitching = /走线|缝线|车线/u.test(question) && /整齐|工整|平整|细密|细致|跳线|脱线|开线|怎么样|如何|线头/u.test(question);
   const isAfterSale = /售后/u.test(question) && /怎么|如何|处理|申请/u.test(question);
   if (!isEdgeCraft && !isStitching && !isAfterSale) return undefined;
 
@@ -558,7 +574,7 @@ function assessExchangePolicy(input: ModelReceptionInput): ModelReceptionResult 
 function assessFitAndSizing(input: ModelReceptionInput): ModelReceptionResult | undefined {
   const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const isPearFit = /梨形|微胖|胯宽/u.test(question) && /显瘦|遮肉|合适|适合|友好|能穿/u.test(question);
-  const isSizeDeviation = /偏大|偏小|尺码.{0,4}(?:正|标准)|码数.{0,4}(?:正|标准)/u.test(question);
+  const isSizeDeviation = /偏大|偏小|偏修身|偏宽松|尺码.{0,4}(?:正|标准)|码数.{0,4}(?:正|标准)|(?:常规|平时).{0,4}(?:尺码|码数?).{0,4}(?:拍|选|买|穿)/u.test(question);
   const isSizingGuide = /怎么(?:选|挑)(?:尺码|码数?|合适)|如何(?:选|挑)(?:尺码|码数?)|(?:尺码|码数).{0,4}(?:怎么|如何)(?:选|挑)|(?:选|穿|买|拍|挑)(?:什么|多大|哪个|哪)(?:尺码|码数?|合适)?|(?:推荐|参考).{0,6}(?:尺码|码数?)|(?:身高|体重|胸围|腰围|臀围|三围).{0,24}(?:尺码|码数?|穿什么|选什么|多大)|选码.{0,8}(?:参考|围度|注意)|(?:穿|拍|买|选)\s*[SMLX]{1,4}\s*码.{0,6}(?:合适|可以|行|怎么样)|不知道.{0,4}(?:选|穿|买).{0,4}(?:尺码|码数?)|尺码合适/iu.test(question);
   if ((!isPearFit && !isSizeDeviation && !isSizingGuide) ||
       /[\n；;？?]|以及|顺便|还有|换货|换码|退货|发货|物流|色差|面料|材质|洗|干洗/u.test(question)) return undefined;
@@ -697,11 +713,27 @@ const TOPIC_RULES: Array<{
   },
   {
     source: 'stock-price',
-    question: /有货|现货|还有吗|断货|补货|缺货|多少钱|什么价|价格|优惠|打折|折扣|便宜|满减|领券|优惠券|包邮|运费/u,
-    exclude: /退货|运费险|发货|物流|色差|尺码|面料|材质|洗/u,
-    answer: /(?:有货|有的|现货|库存|补货|缺货|暂时无货|没货|券后|到手价|活动价|优惠|折扣|满减|立减|领券|包邮|不包邮|运费|免邮|按页面|下单.*显示|拍下.*价|可以拍|直接拍)/u,
+    question: /有货|现货|还有吗|断货|补货|缺货|库存/u,
+    exclude: /退货|运费险|物流|色差|面料|材质|洗/u,
+    answer: /(?:有货|有的|现货|库存|补货|缺货|暂时无货|没货|可以拍|直接拍|放心下单|按页面)/u,
     reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
-    reason: '答复明确说明了库存、价格或优惠信息',
+    reason: '答复明确说明了现货库存或补货情况',
+  },
+  {
+    source: 'stock-price',
+    question: /价保|保价|退差价|补差价|降价.{0,8}(?:怎么办|退|补)/u,
+    exclude: /退货|换货|色差|尺码|面料|材质|洗/u,
+    answer: /(?:价保|保价|退差|补差|差价|一键价保|订单详情|申请售后|联系客服|核实|不支持价保|暂无价保|7天|七天|15天)/u,
+    reject: /不确定|不清楚|不知道|待确认/u,
+    reason: '答复明确说明了价保政策或退差价方式',
+  },
+  {
+    source: 'stock-price',
+    question: /多少钱|什么价|价格|优惠|打折|折扣|便宜|满减|领券|优惠券|包邮|运费/u,
+    exclude: /退货|运费险|发货|物流|色差|尺码|面料|材质|洗/u,
+    answer: /(?:券后|到手价|活动价|优惠|折扣|满减|立减|领券|包邮|不包邮|运费|免邮|按页面|下单.*显示|拍下.*价|可以拍|直接拍)/u,
+    reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
+    reason: '答复明确说明了价格、优惠或运费信息',
   },
   {
     source: 'fabric-behavior',
@@ -721,11 +753,11 @@ const TOPIC_RULES: Array<{
   },
   {
     source: 'order-service',
-    question: /改地址|修改地址|修改订单|改收货|改尺码|改颜色|取消订单|催发货|发票|开票|赠品|礼盒|包装|支付方式|完成付款|怎么付款|联系商家|联系客服|(?:尺码表|码表|面料成分|材质信息|洗护说明|洗涤方法|做工.{0,4}细节|订单进度|自己下的订单|出库时间).{0,10}(?:哪里|在哪|怎么看|如何查看)|(?:哪里|在哪|如何|怎样).{0,8}(?:查看|看).{0,8}(?:尺码表|面料成分|材质信息|洗护说明|做工|订单|出库时间)/u,
+    question: /成为.{0,4}会员|加入会员|店铺会员|会员.{0,6}(?:权益|福利|折扣|积分)|新人(?:福利|礼)|积分.{0,6}(?:兑换|怎么用|过期)|改地址|修改地址|修改订单|改收货|改尺码|改颜色|取消订单|催发货|发票|开票|赠品|礼盒|包装|支付方式|完成付款|怎么付款|联系商家|联系客服|(?:尺码表|码表|面料成分|材质信息|洗护说明|洗涤方法|做工.{0,4}细节|订单进度|自己下的订单|出库时间).{0,10}(?:哪里|在哪|怎么看|如何查看)|(?:哪里|在哪|如何|怎样).{0,8}(?:查看|看).{0,8}(?:尺码表|面料成分|材质信息|洗护说明|做工|订单|出库时间)/u,
     exclude: /买家秀|实拍|视频|晒图|物流|快递|色差|退货/u,
-    answer: /(?:可以的|支持的|可以改|支持修改|帮您改|帮您备注|未发货|已发货|重新拍|申请取消|电子发票|开票|补开发票|有赠品|无赠品|没有赠品|礼盒|包装|防尘|防水|加急|优先发出|尽快发出|微信|支付宝|银行卡|花呗|信用卡|收银台|付款|详情页|商品页|参数|尺码表|水洗标|洗标|标签|吊牌|订单详情|我的订单|订单列表|在线客服|联系客服|客服窗口|点击|下滑)/u,
+    answer: /(?:加入会员|免费加入|成为会员|会员专属|新人专属|无门槛券|满减券|累积积分|积分|店铺首页|可以的|支持的|可以改|支持修改|帮您改|帮您备注|未发货|已发货|重新拍|申请取消|电子发票|开票|补开发票|有赠品|无赠品|没有赠品|礼盒|包装|防尘|防水|加急|优先发出|尽快发出|微信|支付宝|银行卡|花呗|信用卡|收银台|付款|详情页|商品页|参数|尺码表|水洗标|洗标|标签|吊牌|订单详情|我的订单|订单列表|在线客服|联系客服|客服窗口|点击|下滑)/u,
     reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
-    reason: '答复明确回应了订单服务、支付、查看入口或包装发票问题',
+    reason: '答复明确回应了会员福利、订单服务、支付、查看入口或包装发票问题',
   },
 ];
 
@@ -741,11 +773,13 @@ function assessSimpleTopic(input: ModelReceptionInput): ModelReceptionResult | u
         reason: '回复未正面解答买家问题', matchedPoints: [], buyerReply: '', evidence: [] };
     }
     const isWhereOrHow = /哪里|在哪|怎么(?:退|看|查|操作|付款|申请)|如何(?:查看|退|申请)/u.test(question);
+    const isPriceProtectionWhere = /价保|保价|补差价|退差价/u.test(question) && isWhereOrHow;
     const isWaterTemp = rule.source === 'fabric-behavior' && /水温|温度/u.test(question);
     const clauses = input.reply.split(/[，,。；;！!\n]/u).map((part) => part.trim()).filter((part) => !!part && !/[？?]/u.test(part));
     const evidence = clauses.filter((part) => {
       if (!rule.answer.test(part) || (rule.reject && rule.reject.test(part))) return false;
       if (isWaterTemp && !/冷水|温水|常温|低温|热水|30|40|度|℃|水温|温度/u.test(part)) return false;
+      if (isPriceProtectionWhere && !/订单|申请售后|一键价保|联系客服|入口|点击|页面|发.*单号/u.test(part)) return false;
       if (isWhereOrHow && /^(?:亲|您好|你好|好的|[，,\s])*(?:可以|支持|有的|行|没问题)(?:的|哦|哈|呀|呢|啦)?$/u.test(part)) {
         return false;
       }

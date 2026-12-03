@@ -372,7 +372,7 @@ const PHRASE_REWRITES: Array<{ pattern: RegExp; variants: string[] }> = [
   },
   {
     pattern: /会不会透光/u,
-    variants: ['强光底下穿会不会透光', '面料单穿容不容易透光', '浅色在阳光下会不会透'],
+    variants: ['强光底下穿会不会透光', '单穿容不容易透光', '在阳光下会不会透'],
   },
   {
     pattern: /夏天穿会不会闷/u,
@@ -479,14 +479,12 @@ function joinOpenerAndBody(opener: string, body: string): string {
 
 function applySafeRewrite(text: string, productCategory: string | null | undefined, rng: () => number, variantOffset: number): string {
   let out = text;
-  let rewrites = 0;
   for (const rule of PHRASE_REWRITES) {
-    if (rewrites >= 2) break;
     if (rule.pattern.test(out)) {
       const candidate = out.replace(rule.pattern, pick(rule.variants, rng, variantOffset));
       if (!productCategory || isQuestionCompatibleWithCategory(candidate, productCategory)) {
         out = candidate;
-        rewrites += 1;
+        break;
       }
     }
   }
@@ -759,10 +757,13 @@ export function diversifyScriptQuestionSeq(
 
     if (emitted.length === 0) {
       // 第 1 轮：融合买家背景人设或风格开场（绝不使用“另外”，保持与既有验收用例兼容）
+      // 若本轮核心问题属于价保/优惠/会员/订单/发票/支付/现货等通用服务问题，不硬拼体型/面料类人设前缀以免跨意图违和或干扰判定
       const body = stripLeadingGreeting(text);
+      const isGenericServiceQuestion =
+        /价保|保价|差价|优惠券|满减|到手价|活动价|会员|新人福利|积分|发票|开票|改地址|取消订单|支付方式|花呗|分期|抹零|涨价|直播间/u.test(body);
       const alreadyHasContext = persona ? persona.duplicateCheck.test(body) : false;
       let opener = '';
-      if (persona && !alreadyHasContext) {
+      if (persona && !alreadyHasContext && !isGenericServiceQuestion) {
         const pool = stage === 'aftersale' ? persona.aftersaleOpeners : persona.presaleOpeners;
         opener = pick(pool, rng, variantIndex);
       } else if (STYLE_OPENERS[styleCode]?.length && (variantIndex > 0 || text === raw)) {
@@ -784,18 +785,25 @@ export function diversifyScriptQuestionSeq(
       if (cleaned.length >= 5) text = cleaned;
     }
 
-    // 静默型买家不堆砌过长前缀，其他风格在文本与原句仍完全相同时追加轻微自然语气词以降低字面重复
+    // 静默型买家不堆砌过长前缀；其他风格在文本与原句完全相同时，仅当末尾不含语气词时才追加轻微自然语气词，杜绝「呢呢？」「呀呀？」叠词
     if (text === raw && styleCode !== 'silent') {
-      const suffix = /[？?]$/u.test(text)
-        ? pick(['呀？', '呢？'], rng, variantIndex + idx)
-        : pick(['，麻烦帮我看下。', '，想确认清楚。'], rng, variantIndex + idx);
-      const replaced = /[？?]$/u.test(text)
-        ? text.replace(/[？?]$/u, suffix)
-        : `${text.replace(/[。！!]$/u, '')}${suffix}`;
-      if (!context.productCategory || isQuestionCompatibleWithCategory(replaced, context.productCategory)) {
-        text = replaced;
+      const hasTrailingParticle = /[吗嘛呢呀啊吧么][？?]?$/u.test(text);
+      if (!hasTrailingParticle) {
+        const suffix = /[？?]$/u.test(text)
+          ? pick(['呀？', '呢？'], rng, variantIndex + idx)
+          : pick(['，麻烦帮我看下。', '，想确认清楚。'], rng, variantIndex + idx);
+        const replaced = /[？?]$/u.test(text)
+          ? text.replace(/[？?]$/u, suffix)
+          : `${text.replace(/[。！!]$/u, '')}${suffix}`;
+        if (!context.productCategory || isQuestionCompatibleWithCategory(replaced, context.productCategory)) {
+          text = replaced;
+        }
       }
     }
+    // 统一兜底清洗重复语气词与标点（如 呢呢？ / 呀呀？ / 吗呢？）
+    text = text
+      .replace(/([呢呀啊吗嘛吧])\1+(?=[？?。！!\s]*$)/gu, '$1')
+      .replace(/(?:吗呢|呢吗|吗呀)(?=[？?。！!\s]*$)/gu, '吗');
 
     emittedTexts.push(text);
     emitted.push({

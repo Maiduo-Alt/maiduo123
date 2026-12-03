@@ -125,13 +125,15 @@ export function shuffleFlexibleQuestions(questions: ScriptQuestion[], seed: numb
   }));
 }
 
-const SUPPLEMENT_POOLS: Array<{ match: RegExp; lines: string[] }> = [
+const SUPPLEMENT_POOLS: Array<{ match: RegExp; exclude?: RegExp; lines: string[] }> = [
   {
     match: /尺码|码数|偏大|偏小|显瘦|版型|穿多大|穿什么码/u,
+    exclude: /现货|有货|库存|缺货|补货|价保|保价|优惠|满减/u,
     lines: ['怕买回去不合适来回退挺麻烦的', '我平时一般穿常规码，想拿准一点', '想挑个合身舒服点的'],
   },
   {
     match: /材质|面料|成分|含棉|聚酯|涤纶|透气|舒服/u,
+    exclude: /会员|优惠|满减|价保|保价|发货|物流/u,
     lines: ['我皮肤比较敏感，穿贴身的比较在意面料', '想买个舒服耐穿一点的'],
   },
   {
@@ -139,11 +141,17 @@ const SUPPLEMENT_POOLS: Array<{ match: RegExp; lines: string[] }> = [
     lines: ['平时工作忙，想提前了解下好不好打理', '怕洗一次就变形缩水了'],
   },
   {
-    match: /发货|多久|物流|快递|几天|到货/u,
+    match: /发货|物流|快递|到货|出库|(?:几天|多久).{0,4}(?:发|到|送|收)/u,
+    exclude: /保价|价保|退款|开票|补货|发票|过期/u,
     lines: ['过两天出门想穿，有点着急', '怕太慢赶不上用'],
   },
   {
+    match: /价保|保价|降价|差价|到手价|优惠券|满减|活动|会员|积分/u,
+    lines: ['想提前把优惠规则弄清楚再下单', '怕买完过两天就降价不划算'],
+  },
+  {
     match: /色差|颜色|实拍|买家秀|视频/u,
+    exclude: /现货|有货|库存|缺货|补货/u,
     lines: ['怕实物跟图片差太多踩雷', '想心里先有个底'],
   },
   {
@@ -191,7 +199,9 @@ export function buildFlexibleBuyerMessages(
   // 约 30% 概率附带一条简短的真实买家补充顾虑（沉默寡言风格概率更低）
   const supplementProb = styleCode === 'silent' ? 0.1 : styleCode === 'hesitant' ? 0.4 : 0.3;
   if (allowSupplement && rng() < supplementProb) {
-    const matchedPool = SUPPLEMENT_POOLS.find((pool) => pool.match.test(text));
+    const matchedPool = SUPPLEMENT_POOLS.find(
+      (pool) => pool.match.test(text) && (!pool.exclude || !pool.exclude.test(text)),
+    );
     const candidates = matchedPool
       ? matchedPool.lines
       : (GENERAL_SUPPLEMENTS[styleCode] || GENERAL_SUPPLEMENTS.friendly);
