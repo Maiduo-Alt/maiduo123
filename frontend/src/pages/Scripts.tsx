@@ -153,6 +153,7 @@ export default function Scripts() {
   const [bgCatFilter, setBgCatFilter] = useState<string | undefined>(undefined);
   /** 实时「以买家背景为基调 + 咨询问题」生成预览状态 */
   const [composeSeed, setComposeSeed] = useState<number>(20261202);
+  const [useLocalModel, setUseLocalModel] = useState<boolean>(true);
   const [composePreview, setComposePreview] = useState<any>(null);
   const [composePreviewWarnings, setComposePreviewWarnings] = useState<string[]>([]);
   const [composePreviewLoading, setComposePreviewLoading] = useState(false);
@@ -210,6 +211,7 @@ export default function Scripts() {
     setComposePreview(null);
     setComposePreviewWarnings([]);
     setComposeSeed(Date.now() % 1000000);
+    setUseLocalModel(true);
     form.resetFields();
     form.setFieldsValue({
       createWay: way,
@@ -227,7 +229,7 @@ export default function Scripts() {
     });
   };
 
-  // 实时预览「买家咨询背景为基调 + 咨询问题」的生成效果（防抖 280ms）
+  // 实时预览「买家咨询背景为基调 + 咨询问题」的生成效果（防抖 350ms）
   const previewDepsKey = JSON.stringify({
     open: batchOpen,
     way: createWay,
@@ -241,6 +243,7 @@ export default function Scripts() {
     styleCode: styleCodeWatch,
     name: customNameWatch,
     seed: composeSeed,
+    useLocalModel,
   });
 
   useEffect(() => {
@@ -272,6 +275,7 @@ export default function Scripts() {
             styleCode: styleCodeWatch,
             name: customNameWatch || undefined,
             seed: composeSeed,
+            useLocalModel,
           },
         });
         if (!cancelled) {
@@ -442,6 +446,8 @@ export default function Scripts() {
           autoSemanticGoals,
           styleCode,
           seed: composeSeed,
+          useLocalModel,
+          previewRounds: estimatedTotal === 1 && composePreview?.rounds?.length ? composePreview.rounds : undefined,
         },
       });
       // 超过异步阈值时后端返回任务 ID，改为进度条展示（方案 3.3 / 5.7）
@@ -1373,18 +1379,38 @@ export default function Scripts() {
                     <Space size={6} wrap>
                       <Tag color="green" style={{ marginRight: 0 }}>实时剧本预览</Tag>
                       <Typography.Text strong style={{ fontSize: 13 }}>
-                        {composePreview?.name || '正在融合背景基调与咨询问题…'}
+                        {composePreview?.name || (useLocalModel ? '正在调用服务器本地小模型改写…' : '正在融合背景基调与咨询问题…')}
                       </Typography.Text>
                       {composePreview?.autoMatchedBg && <Tag color="blue">智能匹配基调</Tag>}
+                      {composePreview?.rewriteSource === 'local-llm' && (
+                        <Tag color="purple" style={{ marginRight: 0 }}>
+                          本地小模型改写{composePreview.rewriteModel ? ` (${composePreview.rewriteModel})` : ''}
+                        </Tag>
+                      )}
+                      {composePreview?.rewriteSource === 'rule-fallback' && (
+                        <Tag color="cyan" title={composePreview.rewriteFallbackReason || ''} style={{ marginRight: 0 }}>
+                          已触发规则去重兜底
+                        </Tag>
+                      )}
                     </Space>
-                    <Button
-                      size="small"
-                      icon={<ReloadOutlined />}
-                      loading={composePreviewLoading}
-                      onClick={() => setComposeSeed(Date.now() % 1000000)}
-                    >
-                      换一种改写
-                    </Button>
+                    <Space size={8}>
+                      <Space size={4}>
+                        <Switch
+                          size="small"
+                          checked={useLocalModel}
+                          onChange={(checked) => setUseLocalModel(checked)}
+                        />
+                        <Typography.Text style={{ fontSize: 12 }}>小模型改写</Typography.Text>
+                      </Space>
+                      <Button
+                        size="small"
+                        icon={<ReloadOutlined />}
+                        loading={composePreviewLoading}
+                        onClick={() => setComposeSeed(Date.now() % 1000000)}
+                      >
+                        换一种改写
+                      </Button>
+                    </Space>
                   </div>
 
                   {composePreviewWarnings.map((w, i) => (
@@ -1406,6 +1432,9 @@ export default function Scripts() {
                           </div>
                         ))}
                       </div>
+                      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 11.5, marginTop: 8 }}>
+                        说明：剧本仅提供开场人设与不重复主线问题；模拟接待中系统仍会根据客服实时回复的上下文自动跳过已答问题并动态追问，互不冲突。
+                      </Typography.Text>
                     </>
                   )}
                 </div>
