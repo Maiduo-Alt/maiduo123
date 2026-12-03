@@ -1439,8 +1439,8 @@ export class ScriptsService {
     if (pairs.length === 1 && Array.isArray(body.previewRounds) && body.previewRounds.length) {
       const pair = pairs[0];
       const resolvedStage: 'presale' | 'aftersale' = (body.stage || pair.qa.stage) === 'aftersale' ? 'aftersale' : 'presale';
-      const cleanedPreview = body.previewRounds
-        .map((q, idx) => {
+      const cleanedPreview: ScriptQuestion[] = body.previewRounds
+        .map((q, idx): ScriptQuestion | null => {
           const text = String(q?.question || '').trim();
           if (!text) return null;
           const base: ScriptQuestion = {
@@ -1453,7 +1453,7 @@ export class ScriptsService {
           };
           return { ...base, orderStage: orderStageForQuestion(base) };
         })
-        .filter((q): q is ScriptQuestion => !!q);
+        .filter((q): q is ScriptQuestion => q !== null);
       if (cleanedPreview.length && isProductCompatibleWithQuestions(pair.productCategory || '', cleanedPreview.map((q) => q.question))) {
         preparedSeqs[0] = cleanedPreview;
       }
