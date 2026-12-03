@@ -535,7 +535,7 @@ export default function Backgrounds() {
     try {
       const res = await api<any>('/materials/reset-apparel-defaults', { method: 'POST' });
       message.success(
-        `已清空并重新生成服装类目通用素材：背景 ${res.backgrounds} 条、咨询内容 ${res.contents} 条${res.remappedScripts ? `（已自动平滑重映射 ${res.remappedScripts} 个存量剧本）` : ''}`,
+        `已清空并重建服装类目通用库：背景 ${res.backgrounds} 条、咨询内容 ${res.contents} 条、咨询场景 ${res.scripts ?? 0} 个（1对1零重复）`,
       );
       setActiveCategory('');
       setSelectedIds([]);
