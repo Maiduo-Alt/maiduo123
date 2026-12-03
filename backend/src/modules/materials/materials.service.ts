@@ -10,6 +10,7 @@ import {
   PortableQaItem,
   serializeQasToCsv,
 } from '../../domain/qa-io';
+import { analyzeQaDuplicates, DuplicateLevel, QaDedupCandidate } from '../../domain/qa-dedup';
 
 @Injectable()
 export class MaterialsService {
@@ -365,13 +366,159 @@ export class MaterialsService {
     return { format, filename, count: items.length, content };
   }
 
+  /** 扫描问题库中的完全重复、高度相似条目以及条目内重复问句。 */
+  async findDuplicateContents(query?: { category?: string; level?: string }) {
+    const where: string[] = ['1=1'];
+    const args: unknown[] = [];
+    if (query?.category) {
+      args.push(query.category);
+      where.push(`q.category = $${args.length}`);
+    }
+    const rows = await this.db.many<any>(
+      `SELECT q.id, q.template_name AS "templateName", q.question, q.question_list AS "questionList",
+              q.key_points AS "keyPoints", q.accepted_answer AS "acceptedAnswer", q.stage, q.category,
+              q.dims, q.updated_at AS "updatedAt",
+              (SELECT count(*)::int FROM scripts s WHERE s.qa_id = q.id) AS "scriptCount"
+       FROM buyer_qa q
+       WHERE ${where.join(' AND ')}
+       ORDER BY q.id ASC`,
+      args,
+    );
+
+    const candidates: QaDedupCandidate[] = rows.map((row) => ({
+      id: Number(row.id),
+      templateName: String(row.templateName || ''),
+      question: String(row.question || ''),
+      questionList: Array.isArray(row.questionList) ? row.questionList : [],
+      keyPoints: Array.isArray(row.keyPoints) ? row.keyPoints : [],
+      acceptedAnswer: row.acceptedAnswer || '',
+      stage: row.stage === 'aftersale' ? 'aftersale' : 'presale',
+      category: String(row.category || '通用'),
+      dims: row.dims && typeof row.dims === 'object' ? row.dims : {},
+      builtin: BUILTIN_QA_BY_NAME.has(String(row.templateName || '')),
+      scriptCount: Number(row.scriptCount || 0),
+      updatedAt: row.updatedAt,
+    }));
+
+    const level: DuplicateLevel =
+      query?.level === 'exact' || query?.level === 'high' ? query.level : 'similar';
+    return analyzeQaDuplicates(candidates, level);
+  }
+
+  /**
+   * 安全批量去重：
+   * - merges：对每组 { keepId, removeIds }，先在事务内把 scripts.qa_id 无损迁移到 keepId，再删除重复的 buyer_qa；
+   * - cleanIntraIds：可选，同步清理单条问题库内部的重复/同义问句并保持 key_points 对齐。
+   */
+  async deduplicateContents(body: {
+    merges?: Array<{ keepId: number; removeIds: number[] }>;
+    cleanIntraIds?: number[];
+  }) {
+    const rawMerges = Array.isArray(body?.merges) ? body.merges : [];
+    const cleanIntraIds = [...new Set((body?.cleanIntraIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!rawMerges.length && !cleanIntraIds.length) {
+      throw new BizError(ERR.PARAM, '请至少选择一组要清理的重复问题');
+    }
+
+    let mergedGroups = 0;
+    let deletedCount = 0;
+    let migratedScripts = 0;
+    let cleanedIntraCount = 0;
+
+    await this.db.tx(async (client) => {
+      const deletedSet = new Set<number>();
+
+      for (const m of rawMerges) {
+        const keepId = Number(m?.keepId);
+        if (!Number.isInteger(keepId) || keepId <= 0) continue;
+        const removeIds = [...new Set((m?.removeIds || []).map(Number))]
+          .filter((id) => Number.isInteger(id) && id > 0 && id !== keepId && !deletedSet.has(id));
+        if (!removeIds.length) continue;
+
+        const keepRes = await client.query(`SELECT id FROM buyer_qa WHERE id = $1`, [keepId]);
+        if (!keepRes.rows.length) continue;
+
+        const placeholders = removeIds.map((_, i) => `$${i + 2}`).join(',');
+        const migrateRes = await client.query(
+          `UPDATE scripts SET qa_id = $1, updated_at = now() WHERE qa_id IN (${placeholders})`,
+          [keepId, ...removeIds],
+        );
+        migratedScripts += Number(migrateRes.rowCount || 0);
+
+        const delPlaceholders = removeIds.map((_, i) => `$${i + 1}`).join(',');
+        const delRes = await client.query(
+          `DELETE FROM buyer_qa WHERE id IN (${delPlaceholders})`,
+          removeIds,
+        );
+        const actuallyDeleted = Number(delRes.rowCount || 0);
+        if (actuallyDeleted > 0) {
+          deletedCount += actuallyDeleted;
+          mergedGroups += 1;
+          removeIds.forEach((id) => deletedSet.add(id));
+        }
+      }
+
+      const validIntraIds = cleanIntraIds.filter((id) => !deletedSet.has(id));
+      if (validIntraIds.length) {
+        const intraPlaceholders = validIntraIds.map((_, i) => `$${i + 1}`).join(',');
+        const intraRows = await client.query(
+          `SELECT id, template_name AS "templateName", question, question_list AS "questionList",
+                  key_points AS "keyPoints", accepted_answer AS "acceptedAnswer", stage, category, dims
+           FROM buyer_qa WHERE id IN (${intraPlaceholders})`,
+          validIntraIds,
+        );
+        const report = analyzeQaDuplicates(
+          (intraRows.rows || []).map((row: any) => ({
+            id: Number(row.id),
+            templateName: String(row.templateName || ''),
+            question: String(row.question || ''),
+            questionList: Array.isArray(row.questionList) ? row.questionList : [],
+            keyPoints: Array.isArray(row.keyPoints) ? row.keyPoints : [],
+            acceptedAnswer: row.acceptedAnswer || '',
+            stage: row.stage === 'aftersale' ? 'aftersale' : 'presale',
+            category: String(row.category || '通用'),
+            dims: row.dims || {},
+          })),
+          'exact',
+        );
+        for (const item of report.intraDuplicates) {
+          await client.query(
+            `UPDATE buyer_qa
+             SET question = $2, question_list = $3::jsonb, key_points = $4::jsonb, updated_at = now()
+             WHERE id = $1`,
+            [
+              item.id,
+              item.cleanedQuestionList.join('；').slice(0, 1000),
+              JSON.stringify(item.cleanedQuestionList),
+              JSON.stringify(item.cleanedKeyPoints),
+            ],
+          );
+          cleanedIntraCount += 1;
+        }
+      }
+    });
+
+    return {
+      success: true,
+      mergedGroups,
+      deletedCount,
+      migratedScripts,
+      cleanedIntraCount,
+    };
+  }
+
   async removeContents(ids: number[]) {
     const placeholders = ids.map((_, i) => `$${i + 1}`).join(',');
     const referenced = await this.db.one<{ count: string }>(
       `SELECT count(*)::text AS count FROM scripts WHERE qa_id IN (${placeholders})`,
       ids
     );
-    if (Number(referenced.count) > 0) throw new BizError(ERR.MATERIAL_REFERENCED, `有 ${referenced.count} 个剧本引用了所选内容，无法删除`);
+    if (Number(referenced.count) > 0) {
+      throw new BizError(
+        ERR.MATERIAL_REFERENCED,
+        `有 ${referenced.count} 个剧本引用了所选内容，无法直接删除；若为重复问题，请点顶部「查重与去重」自动迁移引用并清理`,
+      );
+    }
     await this.db.query(`DELETE FROM buyer_qa WHERE id IN (${placeholders})`, ids);
     return { success: true, deleted: ids.length };
   }
