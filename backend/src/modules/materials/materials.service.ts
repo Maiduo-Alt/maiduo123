@@ -717,7 +717,7 @@ export class MaterialsService {
 
   /** 一次性启动钩子：部署上线后自动清空旧背景/旧问题库/旧重复场景并重建服装类目通用库（幂等仅执行一次）。 */
   async ensureApparelDefaultsResetOnce(): Promise<void> {
-    const migrationKey = 'apparel_materials_and_scripts_reset_v2';
+    const migrationKey = 'apparel_materials_and_scripts_reset_v3';
     try {
       await this.db.query(
         `CREATE TABLE IF NOT EXISTS data_migrations (

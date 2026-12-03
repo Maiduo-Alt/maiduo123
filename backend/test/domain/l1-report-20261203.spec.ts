@@ -1,0 +1,126 @@
+import { assessLocalTrainingRules } from '../../src/domain/local-training-rules';
+import { buildFlexibleBuyerMessages } from '../../src/domain/flexible-push';
+import { diversifyScriptQuestionSeq } from '../../src/domain/script-variation';
+import { buildQuestionSeq } from '../../src/domain/question-seq';
+import { BACKGROUNDS, QAS } from '../../src/db/seed-content';
+import type { ModelReceptionInput } from '../../src/domain/model-reception';
+
+function makeInput(question: string, reply: string): ModelReceptionInput {
+  return {
+    judgmentVersion: 2,
+    question,
+    reply,
+    goals: [],
+    history: [{ role: 'buyer', content: question }],
+  };
+}
+
+describe('L1 测试报告（AT20261203-5774）P0 误判与 P2 模板语病全量回归', () => {
+  it('P0-S4977 R1：走线工整细密+不跳线正面答复必须直接通过（同时不影响短句回归用例）', () => {
+    const res = assessLocalTrainingRules(
+      makeInput(
+        '亲，缝线走线工整吗是否配有跳线？',
+        '亲亲请放心，这款缝线走线非常工整细密，出厂前都会经过严格的人工质检，不会有跳线、开线或多余线头的问题，耐穿有质感哦~',
+      ),
+    );
+    expect(res?.resolved).toBe(true);
+    expect(res?.decisionSource).toBe('craft-aftersale');
+
+    // 确认 release-local-judge.sh 的短句用例仍交由模型（返回 undefined），不破坏部署预检
+    const bareShort = assessLocalTrainingRules(makeInput('走线整齐吗？', '整齐的哦'));
+    expect(bareShort).toBeUndefined();
+  });
+
+  it('P0-S4974 R4：版型偏修身/宽松 + 常规尺码拍正面答复必须直接通过', () => {
+    const res = assessLocalTrainingRules(
+      makeInput(
+        '亲，整体版型偏修身还是偏宽松，平时按常规尺码拍就行吗？',
+        '亲亲，这款整体版型是合身略微宽松的（立体剪裁不紧绷也不臃肿），属于标准正码，平时按您常规尺码拍就行哦~参考85-98斤建议S码、98-112斤M码、112-128斤L码、128-145斤XL码，结合尺码表选更准呢~',
+      ),
+    );
+    expect(res?.resolved).toBe(true);
+    expect(res?.decisionSource).toBe('fit-sizing');
+  });
+
+  it('P0-S4968 R2：带人设前缀的会员权益/新人福利提问，正面答复必须直接通过', () => {
+    const res = assessLocalTrainingRules(
+      makeInput(
+        '我买衣服比较看重面料质感和细节做工，怎么成为店铺会员，关注店铺有什么新人福利吗？',
+        '亲亲，免费加入店铺会员后可以领取新人专属无门槛券或满减券，部分活动商品还能享会员专属折扣，下单同时累积积分哦~您在店铺首页或详情页点击【加入会员】即可一键领券使用呢~',
+      ),
+    );
+    expect(res?.resolved).toBe(true);
+    expect(res?.decisionSource).toBe('order-service');
+  });
+
+  it('P0-S4973 R2/R3：带无关人设前缀的价保服务提问，同话术跨轮次一致通过；问操作路径但未给路径时不误放行', () => {
+    const reply =
+      '亲亲请放心，本店支持7天价保服务哦~如果您下单后7天内遇到店铺官方降价（不含限时秒杀或特定达人专享券），随时联系我为您核实并申请退差价，您放心选购哈~';
+    const r2 = assessLocalTrainingRules(
+      makeInput('你好呀，请问小个子平时买衣服最怕压身高，这件衣服支持价保服务吗，保价期是多久？', reply),
+    );
+    const r3 = assessLocalTrainingRules(
+      makeInput('对了，我还想顺便问一下：如果刚买完没几天搞活动降价了，可以退差价吗？', reply),
+    );
+    expect(r2?.resolved).toBe(true);
+    expect(r3?.resolved).toBe(true);
+
+    // 问「具体在哪里操作」但客服只说支持价保不给入口/路径，不应被本地规则误放行
+    const missingPath = assessLocalTrainingRules(
+      makeInput('申请价保补差价具体在哪里操作呀？', '亲亲支持的，本店有7天价保服务哦~'),
+    );
+    expect(missingPath).toBeUndefined();
+  });
+
+  it('P0-S4971 R1：带人设前缀且含“颜色和尺码”的现货查询，正面答复必须直接通过', () => {
+    const res = assessLocalTrainingRules(
+      makeInput(
+        '亲，最近换季整理衣柜，想买件能多穿一阵的，我看中的这个颜色和尺码现在有现货吗？',
+        '亲爱的，在的呢~亲亲，您看中的这款宝贝有现货的呢~每天16:00前付款的订单我们尽量安排当天发出，16:00后付款次日发出，整体预计付款后48小时内发出，您可以放心下单哦~',
+      ),
+    );
+    expect(res?.resolved).toBe(true);
+    expect(res?.decisionSource).toBe('stock-price');
+  });
+
+  it('P2：全量 46 条服装通用问题经脚本改写后，零语病、零叠词（呢呢/呀呀）、服务类问题不拼体型/面料人设', () => {
+    const badGrammarRe = /是否配有跳线|带不带做内衬|阳光下浅色|呢呢|呀呀|吗呢[？?]?$/u;
+    for (let i = 0; i < QAS.length; i += 1) {
+      const qa = QAS[i];
+      const bg = BACKGROUNDS[i % BACKGROUNDS.length];
+      const baseSeq = buildQuestionSeq(
+        { question_list: qa.question_list, key_points: qa.key_points, stage: qa.stage },
+        [3, 6],
+      );
+      for (let v = 0; v < 3; v += 1) {
+        const varied = diversifyScriptQuestionSeq(baseSeq, {
+          bgName: bg.name,
+          bgDescription: bg.description,
+          productTitle: '',
+          productCategory: '女装',
+          styleCode: v === 0 ? 'friendly' : v === 1 ? 'hesitant' : 'direct',
+          stage: qa.stage,
+          variantIndex: v,
+          seed: 20261203 + i * 37 + v * 13,
+        });
+        for (const q of varied) {
+          expect(q.question).not.toMatch(badGrammarRe);
+        }
+      }
+    }
+  });
+
+  it('P2：补充气泡按主题精准匹配，价保问题不会配物流气泡，现货问题不会配尺码退换气泡', () => {
+    for (let seed = 1; seed <= 50; seed += 1) {
+      const priceMsg = buildFlexibleBuyerMessages('这件衣服支持价保服务吗，保价期是多久？', 'friendly', false, seed, true);
+      if (priceMsg.supplement) {
+        expect(priceMsg.supplement).not.toContain('赶不上用');
+        expect(priceMsg.supplement).not.toContain('出门想穿');
+      }
+      const stockMsg = buildFlexibleBuyerMessages('我看中的这个颜色和尺码现在有现货吗？', 'friendly', false, seed, true);
+      if (stockMsg.supplement) {
+        expect(stockMsg.supplement).not.toContain('不合适来回退');
+      }
+    }
+  });
+});
