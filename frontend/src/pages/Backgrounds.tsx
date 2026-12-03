@@ -539,7 +539,7 @@ export default function Backgrounds() {
       );
       setActiveCategory('');
       setSelectedIds([]);
-      await load('');
+      await load();
     } catch (e) {
       message.error((e as Error).message);
     } finally {
