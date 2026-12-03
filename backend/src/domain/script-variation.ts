@@ -561,10 +561,124 @@ function normalizePunctuation(text: string): string {
     .trim();
 }
 
+const ROBOTIC_DERIVED_RE = /关于[“"'].+[”"']|还有哪些需要注意|可以再帮我确认一下吗/u;
+
+/** 识别问题的细粒度语义意图，用于识别同剧本内反复问同一意思的情况。 */
+export function detectQuestionIntentKey(text: string): string {
+  const clean = String(text || '').trim();
+  if (/买家秀|实拍|实物图|视频|晒图/u.test(clean)) return 'photo-proof';
+  if (/自然光|室内光|灯光|偏亮|偏暗|显白|显黑|显老气|肤色/u.test(clean)) return 'color-tone';
+  if (/色差|颜色.{0,8}(?:一样|一致|差距|差得多|相符)/u.test(clean)) return 'color-diff';
+  if (/机洗|洗衣机/u.test(clean)) return 'wash-machine';
+  if (/干洗/u.test(clean)) return 'wash-dryclean';
+  if (/缩水/u.test(clean)) return 'wash-shrink';
+  if (/掉色|褪色|串色/u.test(clean)) return 'wash-fade';
+  if (/起球|勾丝/u.test(clean)) return 'fabric-pilling';
+  if (/透光|透肉|走光/u.test(clean)) return 'fabric-sheer';
+  if (/偏大|偏小|正码/u.test(clean)) return 'size-bias';
+  if (/(?:选|拍|穿|推荐).{0,5}(?:码|尺码|尺寸)/u.test(clean)) return 'size-recommend';
+  if (/运费险|运费谁承担|运费怎么算/u.test(clean)) return 'freight-insurance';
+  if (/退货|换货|换码|退换/u.test(clean)) return 'return-exchange';
+  if (/什么时候发|多久发|几天发|出库/u.test(clean)) return 'shipping-time';
+  if (/多久到|几天到|物流多久/u.test(clean)) return 'delivery-time';
+  if (/包边|锁边/u.test(clean)) return 'craft-edge';
+  if (/走线|针脚|做工/u.test(clean)) return 'craft-stitch';
+  if (/内衬/u.test(clean)) return 'craft-lining';
+  if (/什么材质|什么面料|成分|含棉/u.test(clean)) return 'material-comp';
+  if (/透气|闷汗|闷热|亲肤|扎/u.test(clean)) return 'material-feel';
+  if (/优惠券|活动|满减|折扣/u.test(clean)) return 'promo-coupon';
+  return '';
+}
+
+function charBigramSet(text: string): Set<string> {
+  const clean = String(text || '')
+    .replace(/[\s，,。！？?、：:；;“”"'（）()【】\[\]~～啊呀呢嘛哦哈啦吧的了]/gu, '');
+  const set = new Set<string>();
+  for (let i = 0; i < clean.length - 1; i += 1) {
+    set.add(clean.slice(i, i + 2));
+  }
+  return set;
+}
+
+/** 判定两个问句是否在语义或字面上高度重复（避免同一剧本反复问同一问题）。 */
+export function isNearDuplicateQuestion(a: string, b: string): boolean {
+  const cleanA = String(a || '').trim();
+  const cleanB = String(b || '').trim();
+  if (!cleanA || !cleanB) return false;
+  if (cleanA === cleanB) return true;
+  const intentA = detectQuestionIntentKey(cleanA);
+  const intentB = detectQuestionIntentKey(cleanB);
+  if (intentA && intentA === intentB) return true;
+
+  const setA = charBigramSet(cleanA);
+  const setB = charBigramSet(cleanB);
+  if (!setA.size || !setB.size) return false;
+  let inter = 0;
+  for (const bg of setA) {
+    if (setB.has(bg)) inter += 1;
+  }
+  const union = setA.size + setB.size - inter;
+  return union > 0 && inter / union >= 0.55;
+}
+
+/** 同主题递进追问库：当原始问题或补题出现语义重复时，推进到下一个合理关注维度，而不是复读同一问题。 */
+const PROGRESSIVE_NEXT_ANGLES: Record<string, string[]> = {
+  'color-diff': [
+    '在不同光线下颜色偏亮还是偏暗，日常穿显不显肤色？',
+    '浅色或深色款洗几次以后容不容易褪色发旧？',
+    '如果收到实物觉得颜色和预期不太一样，支持七天退换吗？',
+  ],
+  'photo-proof': [
+    '评价区里的买家秀或者实拍视频一般在哪里可以直接看到？',
+    '自然光下的实拍和主图相比，质感细节出入大吗？',
+  ],
+  'size-recommend': [
+    '整体版型偏修身还是偏宽松，平时按常规尺码拍就行吗？',
+    '收到试穿如果尺码不太合身，支持换码且有运费险吗？',
+  ],
+  'size-bias': [
+    '腰围和臀围哪个位置比较挑身材，选码建议优先看哪项？',
+    '如果试穿后觉得松紧不合适，换尺码怎么操作？',
+  ],
+  'wash-machine': [
+    '平时清洗完怎么晾晒才能不容易变形起皱？',
+    '深浅色分开洗的话，下水容不容易掉色或缩水？',
+  ],
+  'wash-shrink': [
+    '洗完后需要平铺阴干还是可以正常悬挂晾晒？',
+    '平时穿久了容不容易起球或者变形松垮？',
+  ],
+  'material-comp': [
+    '这款面料贴身穿亲不亲肤透气，热天会不会觉得闷？',
+    '日常穿洗几次容不容易起球或者起静电？',
+  ],
+  'material-feel': [
+    '这种面料平时清洗和收纳打理有什么要注意的？',
+    '穿久了摩擦多的地方容不容易起球变形？',
+  ],
+  'craft-stitch': [
+    '衣服里面的包边和内衬做工平整吗，日常耐不耐穿？',
+    '如果收到发现线头或瑕疵问题，售后怎么处理？',
+  ],
+  'return-exchange': [
+    '退换货寄回去的运费怎么算，下单有送运费险吗？',
+    '申请退换后一般多久能审核并处理完成？',
+  ],
+};
+
+/** 剥离可能与线上动态推送冲突的静态机械转场前缀，确保模拟接待上下文衔接自然且无双前缀。 */
+export function stripStaticTransitionPrefix(text: string): string {
+  return String(text || '')
+    .trim()
+    .replace(/^(?:顺便再?问[一]?[下句][，,：:\s]*|顺便帮我看看[，,：:\s]*|顺便确认[一]?下[，,：:\s]*|顺便核实[一]?下[，,：:\s]*|对了[，,、\s]*(?:顺便问下[，,：:\s]*)?|还有一点[^，,。！？?]{0,8}[，,：:\s]*|还有[，,：:\s]*|再多问一句[，,：:\s]*|再确认[一]?[下句][，,：:\s]*|另外[，,：:\s]*)/u, '')
+    .trim();
+}
+
 /**
- * 将原始问题库序列（`buyer_qa`）按「买家背景 × 关联商品 × 沟通风格 × 变体序号」进行情境化改写，
- * 显著降低生成剧本与原始问题库之间、以及同一问题库生成的多个剧本之间的内容相似度，
- * 同时 100% 保留原始语义要点、品类一致性与判定规则兼容性。
+ * 将原始问题库序列（`buyer_qa`）按「买家背景 × 关联商品 × 沟通风格 × 变体序号」进行情境化改写：
+ * - 第 1 轮自然带入买家咨询背景基调；
+ * - 全序列去重并把重复语义推进到合理递进维度，杜绝同一问题反复追问或机械兜底句；
+ * - 第 2~N 轮保持单句清晰核心意图、不堆砌机械转场词，保证与线上模拟接待的上下文动态追问 100% 兼容。
  */
 export function diversifyScriptQuestionSeq(
   baseSeq: ScriptQuestion[],
@@ -597,17 +711,53 @@ export function diversifyScriptQuestionSeq(
   }
 
   const persona = findPersona(bgText) || buildDynamicPersonaFromBackground(bgName, bgDescription);
+  const emitted: ScriptQuestion[] = [];
+  const emittedTexts: string[] = [];
 
-  return working.map((item, idx) => {
+  for (let idx = 0; idx < working.length; idx += 1) {
+    const item = working[idx];
     const raw = String(item.question || '').trim();
-    if (!raw) return item;
+    if (!raw) continue;
 
-    let text = applySafeRewrite(raw, context.productCategory, rng, variantIndex + idx);
+    // 1. 若遇到旧式机械兜底句，先尝试替换为与前文语义不重复的合理递进问句
+    let baseText = raw;
+    if (ROBOTIC_DERIVED_RE.test(baseText)) {
+      const prevIntent = emittedTexts.map((t) => detectQuestionIntentKey(t)).find(Boolean) || '';
+      const progressivePool = PROGRESSIVE_NEXT_ANGLES[prevIntent] || [];
+      const replacement = progressivePool.find(
+        (cand) =>
+          !emittedTexts.some((prev) => isNearDuplicateQuestion(prev, cand)) &&
+          (!context.productCategory || isQuestionCompatibleWithCategory(cand, context.productCategory)),
+      );
+      if (replacement) {
+        baseText = replacement;
+      } else if (emitted.length >= 3) {
+        continue;
+      }
+    }
+
+    let text = applySafeRewrite(baseText, context.productCategory, rng, variantIndex + idx);
     if (idx === 0 || (variantIndex + idx) % 2 === 0) {
       text = applyGarmentReference(text, garmentPhrase, context.productCategory);
     }
 
-    if (idx === 0) {
+    // 2. 检测与前序轮次是否语义重复（如“实物颜色和图片一样吗”后紧跟“会不会有色差”）：自动推进到下一维度或去重
+    if (emittedTexts.some((prev) => isNearDuplicateQuestion(prev, text))) {
+      const dupIntent = detectQuestionIntentKey(text) || detectQuestionIntentKey(baseText);
+      const pool = PROGRESSIVE_NEXT_ANGLES[dupIntent] || [];
+      const progressive = pool.find(
+        (cand) =>
+          !emittedTexts.some((prev) => isNearDuplicateQuestion(prev, cand)) &&
+          (!context.productCategory || isQuestionCompatibleWithCategory(cand, context.productCategory)),
+      );
+      if (progressive) {
+        text = progressive;
+      } else if (emitted.length >= 2) {
+        continue;
+      }
+    }
+
+    if (emitted.length === 0) {
       // 第 1 轮：融合买家背景人设或风格开场（绝不使用“另外”，保持与既有验收用例兼容）
       const body = stripLeadingGreeting(text);
       const alreadyHasContext = persona ? persona.duplicateCheck.test(body) : false;
@@ -628,40 +778,36 @@ export function diversifyScriptQuestionSeq(
           text = candidate;
         }
       }
-    } else if (idx === 1 || (idx >= 2 && text === raw)) {
-      // 后续轮次：添加贴合人设的承接过渡语，让多轮对话连贯且有区分度
-      const body = stripLeadingGreeting(text);
-      const hasLead = /^(?:顺便|还有|对了|再|另外|那|如果|而且|刚)/u.test(body);
-      if (!hasLead) {
-        const leadPool = persona?.followUpLeads?.length ? persona.followUpLeads : FOLLOWUP_LEADS_POOL;
-        const lead = pick(leadPool, rng, variantIndex + idx);
-        const candidate = normalizePunctuation(`${lead}${body}`);
-        if (!context.productCategory || isQuestionCompatibleWithCategory(candidate, context.productCategory)) {
-          text = candidate;
-        }
-      }
+    } else {
+      // 第 2~N 轮：不堆砌“顺便问下/还有/对了”等机械转场词，交由模拟接待运行时根据上下文自动衔接
+      const cleaned = stripStaticTransitionPrefix(text);
+      if (cleaned.length >= 5) text = cleaned;
     }
 
-    // 静默型买家不堆砌过长前缀，其他风格在文本与原句仍完全相同时追加轻微语气词以降低字面重复
+    // 静默型买家不堆砌过长前缀，其他风格在文本与原句仍完全相同时追加轻微自然语气词以降低字面重复
     if (text === raw && styleCode !== 'silent') {
       const suffix = /[？?]$/u.test(text)
-        ? pick(['呀？', '呢？', '吗，麻烦说下？'], rng, variantIndex + idx)
+        ? pick(['呀？', '呢？'], rng, variantIndex + idx)
         : pick(['，麻烦帮我看下。', '，想确认清楚。'], rng, variantIndex + idx);
       const replaced = /[？?]$/u.test(text)
-        ? text.replace(/[？?]$/u, suffix.startsWith('吗') && /吗[？?]$/u.test(text) ? '，麻烦说下？' : suffix)
+        ? text.replace(/[？?]$/u, suffix)
         : `${text.replace(/[。！!]$/u, '')}${suffix}`;
       if (!context.productCategory || isQuestionCompatibleWithCategory(replaced, context.productCategory)) {
         text = replaced;
       }
     }
 
-    return {
+    emittedTexts.push(text);
+    emitted.push({
       ...item,
+      seq: emitted.length + 1,
       question: text,
       // 保留与 question 一致的 baseQuestion（若原本存在）避免下游回退回原题库字面文本
       ...(item.baseQuestion !== undefined ? { baseQuestion: text } : {}),
-    };
-  });
+    });
+  }
+
+  return emitted.length ? emitted : working;
 }
 
 /**

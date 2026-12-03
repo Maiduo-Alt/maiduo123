@@ -31,6 +31,7 @@ import {
   serializePackageToMarkdown,
 } from '../../domain/script-package';
 import { evaluateScriptDryRun } from '../../domain/script-dry-run';
+import { LocalLlmConfig, rewriteScriptWithLocalModel } from '../../domain/script-llm-rewriter';
 
 /** 案例回流统一使用的背景名（方案 F3-07）。 */
 const CASE_BACKGROUND_NAME = '案例回流';
@@ -942,9 +943,33 @@ export class ScriptsService {
     });
   }
 
+  private getLocalRewriteConfig(): LocalLlmConfig | null {
+    if (process.env.NODE_ENV === 'test') return null;
+    const url =
+      process.env.LOCAL_SEMANTIC_JUDGE_URL ||
+      (process.env.REPLY_JUDGMENT_MODE === 'local' ? 'http://semantic-judge:11434/api/chat' : '');
+    if (!url) return null;
+    return {
+      url,
+      model: process.env.LOCAL_SEMANTIC_JUDGE_MODEL || 'qwen3:0.6b',
+      timeoutMs: Number(process.env.LOCAL_REWRITE_TIMEOUT_MS) || 12000,
+    };
+  }
+
+  /**
+   * 保持问题库原本的自然轮数（最少 3 轮，上限不超过 levelRounds[1]），
+   * 不再把 3 轮问题强行凑成 6 轮机械补题，把动态追问空间留给模拟接待时的上下文引擎。
+   */
+  private naturalRoundsRange(qaQuestionCount: number, levelRounds: [number, number]): [number, number] {
+    const maxRounds = Math.max(3, Number(levelRounds?.[1]) || 10);
+    const minRounds = Math.min(Math.max(3, qaQuestionCount || 3), maxRounds);
+    return [minRounds, maxRounds];
+  }
+
   /**
    * 实时预览「买家咨询背景为基调 + 咨询问题 → 问题剧本」的生成效果（只读不入库）。
-   * 与 batchGenerate 共用同一套组题与背景情境化改写引擎，保证预览与最终生成一致。
+   * 默认优先调用服务器本地小模型（semantic-judge / Ollama）进行自然逻辑改写，
+   * 不可用或未通过质检时自动降级为去重递进规则引擎，且绝不干扰模拟接待上下文追问。
    */
   async previewCompose(body: {
     bgIds?: number[];
@@ -957,6 +982,7 @@ export class ScriptsService {
     styleCode?: string;
     seed?: number;
     name?: string;
+    useLocalModel?: boolean;
   }) {
     const cleanCustom = (body?.customQuestions || []).map((q) => String(q || '').trim()).filter(Boolean);
     const qaIds = [...new Set((body?.qaIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
@@ -1033,19 +1059,51 @@ export class ScriptsService {
     }
 
     const params = await this.settings.getParams();
-    const rawSeq = this.buildSeqFromQa(targetQa, params.levelRounds);
+    const rawSeq = this.buildSeqFromQa(targetQa, this.naturalRoundsRange(targetQa.question_list.length, params.levelRounds));
     const styleCode = body?.styleCode && body.styleCode !== 'auto' ? String(body.styleCode) : 'friendly';
     const previewSeed = Number(body?.seed) || 20261202;
-    const variedSeq = diversifyScriptQuestionSeq(rawSeq, {
-      bgName: pickedBg.name,
-      bgDescription: pickedBg.description,
-      productTitle: compatibleProd?.title,
-      productCategory: compatibleProd?.category,
-      styleCode,
-      stage: resolvedStage,
-      variantIndex: 0,
-      seed: previewSeed,
-    });
+    const useLocalModel = body?.useLocalModel !== false;
+    const localConfig = useLocalModel ? this.getLocalRewriteConfig() : null;
+
+    let finalRounds: ScriptQuestion[];
+    let rewriteSource: 'local-llm' | 'rule-fallback' | 'rule' = 'rule';
+    let rewriteModel: string | undefined;
+    let rewriteFallbackReason: string | undefined;
+
+    if (useLocalModel && localConfig) {
+      const llmRes = await rewriteScriptWithLocalModel(
+        {
+          baseQuestions: rawSeq,
+          bgName: pickedBg.name,
+          bgDescription: pickedBg.description,
+          productTitle: compatibleProd?.title,
+          productCategory: compatibleProd?.category,
+          styleCode,
+          stage: resolvedStage,
+          variantIndex: 0,
+          seed: previewSeed,
+        },
+        localConfig,
+      );
+      finalRounds = llmRes.questions;
+      rewriteSource = llmRes.source;
+      rewriteModel = llmRes.model;
+      rewriteFallbackReason = llmRes.fallbackReason;
+      if (llmRes.source === 'rule-fallback' && llmRes.fallbackReason) {
+        this.logger.warn(`剧本预览本地小模型改写降级：${llmRes.fallbackReason}`);
+      }
+    } else {
+      finalRounds = diversifyScriptQuestionSeq(rawSeq, {
+        bgName: pickedBg.name,
+        bgDescription: pickedBg.description,
+        productTitle: compatibleProd?.title,
+        productCategory: compatibleProd?.category,
+        styleCode,
+        stage: resolvedStage,
+        variantIndex: 0,
+        seed: previewSeed,
+      });
+    }
 
     const usedNames = new Set<string>();
     const defaultName = buildDistinctScriptName(resolvedStage, pickedBg.name, targetQa.template_name, usedNames, 0);
@@ -1059,7 +1117,10 @@ export class ScriptsService {
         stage: resolvedStage,
         styleCode,
         productTitle: compatibleProd?.title || '',
-        rounds: variedSeq,
+        rewriteSource,
+        rewriteModel,
+        rewriteFallbackReason,
+        rounds: finalRounds,
       },
       warnings,
     };
@@ -1148,6 +1209,10 @@ export class ScriptsService {
       semanticGoalsBySeq?: Record<string, any[]>;
       /** 客户 2026-10-14：指定买家沟通风格（如 friendly 友善随和型），全部生成剧本统一用该风格 */
       styleCode?: string;
+      /** 是否优先调用服务器本地小模型进行自然逻辑改写（默认小批量 <=5 开启） */
+      useLocalModel?: boolean;
+      /** 前端实时预览已确认的轮次列表（仅生成 1 个剧本时直接复用，做到预览即落库） */
+      previewRounds?: ScriptQuestion[];
     }
   ) {
     const resolvedBodyStage = body.stage === 'auto' ? undefined : (body.stage || 'presale');
@@ -1368,10 +1433,63 @@ export class ScriptsService {
       return { async: true, taskId, total: pairs.length, threshold };
     }
 
+    // 事务外预先完成预览复用或本地小模型改写（<=5 套启用，避免长时间占用数据库事务锁）
+    const preparedSeqs: (ScriptQuestion[] | undefined)[] = new Array(pairs.length).fill(undefined);
+    const localConfig = body.useLocalModel !== false && pairs.length <= 5 ? this.getLocalRewriteConfig() : null;
+    if (pairs.length === 1 && Array.isArray(body.previewRounds) && body.previewRounds.length) {
+      const pair = pairs[0];
+      const resolvedStage: 'presale' | 'aftersale' = (body.stage || pair.qa.stage) === 'aftersale' ? 'aftersale' : 'presale';
+      const cleanedPreview = body.previewRounds
+        .map((q, idx) => {
+          const text = String(q?.question || '').trim();
+          if (!text) return null;
+          const base: ScriptQuestion = {
+            seq: idx + 1,
+            question: text,
+            keyPoints: Array.isArray(q.keyPoints) && q.keyPoints.length ? q.keyPoints.map((k) => String(k).trim()).filter(Boolean) : ['有效回应'],
+            sourceType: q.sourceType === 'derived' || q.sourceType === 'optional' ? q.sourceType : 'core',
+            needTransfer: !!q.needTransfer,
+            stage: q.stage === 'aftersale' || q.stage === 'presale' ? q.stage : resolvedStage,
+          };
+          return { ...base, orderStage: orderStageForQuestion(base) };
+        })
+        .filter((q): q is ScriptQuestion => !!q);
+      if (cleanedPreview.length && isProductCompatibleWithQuestions(pair.productCategory || '', cleanedPreview.map((q) => q.question))) {
+        preparedSeqs[0] = cleanedPreview;
+      }
+    } else if (localConfig) {
+      for (let i = 0; i < pairs.length; i += 1) {
+        const pair = pairs[i];
+        if (pair.bg.name === CASE_BACKGROUND_NAME) continue;
+        const resolvedStage: 'presale' | 'aftersale' = (body.stage || pair.qa.stage) === 'aftersale' ? 'aftersale' : 'presale';
+        const rawQuestionSeq = this.buildSeqFromQa(
+          pair.qa,
+          this.naturalRoundsRange(pair.qa.question_list?.length || 3, params.levelRounds),
+        );
+        const llmRes = await rewriteScriptWithLocalModel(
+          {
+            baseQuestions: rawQuestionSeq,
+            bgName: pair.bg.name,
+            bgDescription: pair.bg.description,
+            productTitle: pair.productTitle,
+            productCategory: pair.productCategory,
+            styleCode: styleSeq[i],
+            stage: resolvedStage,
+            variantIndex: pair.variantIndex ?? i,
+            seed: (body.seed ?? Date.now()) + i * 104729,
+          },
+          localConfig,
+        );
+        preparedSeqs[i] = llmRes.questions;
+      }
+    }
+
     const usedNames = new Set<string>();
     await this.db.tx(async (client) => {
       for (let i = 0; i < pairs.length; i += 1) {
-        created.push(await this.insertScript(client, pairs[i], styleMap, styleSeq, scriptNos, i, body, params.levelRounds, usedNames));
+        created.push(
+          await this.insertScript(client, pairs[i], styleMap, styleSeq, scriptNos, i, body, params.levelRounds, usedNames, preparedSeqs[i]),
+        );
       }
     });
 
@@ -1424,7 +1542,7 @@ export class ScriptsService {
     );
     if (!qa) throw new BizError(ERR.PARAM, '买家咨询内容不存在');
     const params = await this.settings.getParams();
-    return this.buildSeqFromQa(qa, params.levelRounds);
+    return this.buildSeqFromQa(qa, this.naturalRoundsRange(qa.question_list?.length || 3, params.levelRounds));
   }
 
   /**
@@ -1457,23 +1575,31 @@ export class ScriptsService {
     },
     rounds: [number, number],
     usedNames: Set<string> = new Set(),
+    preparedSeq?: ScriptQuestion[],
   ): Promise<{ id: number; name: string; scriptNo: string; styleCode: string; rounds: number }> {
     const styleCode = styleSeq[index];
     const style = styleMap.get(styleCode);
     const resolvedStage = (body.stage || pair.qa.stage) === 'aftersale' ? 'aftersale' : 'presale';
-    const rawQuestionSeq = this.buildSeqFromQa(pair.qa, rounds);
-    const baseQuestionSeq = pair.bg.name === CASE_BACKGROUND_NAME
-      ? rawQuestionSeq
-      : diversifyScriptQuestionSeq(rawQuestionSeq, {
-        bgName: pair.bg.name,
-        bgDescription: pair.bg.description,
-        productTitle: pair.productTitle,
-        productCategory: pair.productCategory,
-        styleCode,
-        stage: resolvedStage,
-        variantIndex: pair.variantIndex ?? index,
-        seed: (body.seed ?? Date.now()) + index * 104729,
-      });
+    const baseQuestionSeq = preparedSeq?.length
+      ? preparedSeq
+      : (() => {
+        const rawQuestionSeq = this.buildSeqFromQa(
+          pair.qa,
+          this.naturalRoundsRange(pair.qa.question_list?.length || 3, rounds),
+        );
+        return pair.bg.name === CASE_BACKGROUND_NAME
+          ? rawQuestionSeq
+          : diversifyScriptQuestionSeq(rawQuestionSeq, {
+            bgName: pair.bg.name,
+            bgDescription: pair.bg.description,
+            productTitle: pair.productTitle,
+            productCategory: pair.productCategory,
+            styleCode,
+            stage: resolvedStage,
+            variantIndex: pair.variantIndex ?? index,
+            seed: (body.seed ?? Date.now()) + index * 104729,
+          });
+      })();
     const questionSeq = this.applySemanticGoals(
       body.autoSemanticGoals
         ? generateSemanticGoals(
