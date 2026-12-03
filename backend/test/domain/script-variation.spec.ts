@@ -10,14 +10,14 @@ import {
   pickAutoBackgroundsForQa,
 } from '../../src/domain/script-variation';
 
-describe('女装系统问题库扩充与场景差异化改写', () => {
-  const womensQas = QAS.filter((qa) => qa.category === '女装专项');
+describe('服装类目通用问题库与场景差异化改写', () => {
+  const apparelQas = QAS;
   const womensProducts = PRODUCTS.filter((p) => p.category === '女装');
 
-  it('系统问题库包含 36 条结构完整、与女装完全兼容的「女装专项」深度模板', () => {
-    expect(womensQas.length).toBeGreaterThanOrEqual(36);
-    expect(womensQas.filter((q) => q.stage === 'presale').length).toBeGreaterThanOrEqual(26);
-    expect(womensQas.filter((q) => q.stage === 'aftersale').length).toBeGreaterThanOrEqual(10);
+  it('系统问题库包含 40+ 条结构完整、与服装类目完全兼容的通用模板', () => {
+    expect(apparelQas.length).toBeGreaterThanOrEqual(40);
+    expect(apparelQas.filter((q) => q.stage === 'presale').length).toBeGreaterThanOrEqual(30);
+    expect(apparelQas.filter((q) => q.stage === 'aftersale').length).toBeGreaterThanOrEqual(10);
 
     const names = new Set<string>();
     for (const qa of QAS) {
@@ -26,7 +26,7 @@ describe('女装系统问题库扩充与场景差异化改写', () => {
       expect(qa.question_list.length).toBe(qa.key_points.length);
     }
 
-    for (const qa of womensQas) {
+    for (const qa of apparelQas) {
       expect(qa.question_list.length).toBeGreaterThanOrEqual(3);
       expect(isProductCompatibleWithQuestions('女装', qa.question_list)).toBe(true);
     }
@@ -74,10 +74,10 @@ describe('女装系统问题库扩充与场景差异化改写', () => {
     expect(variantA.map((q) => q.question).join(' ')).toMatch(/机洗/u);
   });
 
-  it('全量女装专项模板经情境化改写后，依然 100% 通过女装品类一致性校验且首轮不含「另外」', () => {
-    const sampleBgs = BACKGROUNDS.filter((b) => b.category === '女装专项' || b.name.includes('通勤') || b.name.includes('约会'));
-    for (let i = 0; i < womensQas.length; i += 1) {
-      const qa = womensQas[i];
+  it('全量服装通用模板经情境化改写后，依然 100% 通过服装品类一致性校验且首轮不含「另外」', () => {
+    const sampleBgs = BACKGROUNDS.filter((b) => b.category === '穿着场景' || b.category === '身材与体型');
+    for (let i = 0; i < apparelQas.length; i += 1) {
+      const qa = apparelQas[i];
       const bg = sampleBgs[i % sampleBgs.length];
       const prod = womensProducts[i % womensProducts.length];
       const baseSeq = buildQuestionSeq(
@@ -112,8 +112,8 @@ describe('女装系统问题库扩充与场景差异化改写', () => {
     );
     expect(presalePicked).toHaveLength(3);
     expect(new Set(presalePicked.map((b) => b.id)).size).toBe(3);
-    expect(presalePicked.every((b) => b.category !== '售后反馈相关')).toBe(true);
-    expect(presalePicked.some((b) => b.category === '女装专项')).toBe(true);
+    expect(presalePicked.every((b) => b.category !== '售后情境' && b.category !== '售后反馈相关')).toBe(true);
+    expect(presalePicked.some((b) => b.category === '身材与体型' || b.category === '穿着场景')).toBe(true);
 
     const aftersalePicked = pickAutoBackgroundsForQa(
       { stage: 'aftersale', category: '女装专项', template_name: '女装售后-试穿沾到粉底口红退换咨询' },
@@ -122,7 +122,11 @@ describe('女装系统问题库扩充与场景差异化改写', () => {
       20261202,
     );
     expect(aftersalePicked).toHaveLength(3);
-    expect(aftersalePicked.some((b) => b.category === '售后反馈相关' || b.category === '退换货相关')).toBe(true);
+    expect(
+      aftersalePicked.some(
+        (b) => b.category === '售后情境' || b.category === '售后反馈相关' || b.category === '退换货相关',
+      ),
+    ).toBe(true);
   });
 
   it('能从女装标题提取自然口语称呼，并在同批次重复组合时自动生成不重名剧本名称', () => {
@@ -163,7 +167,7 @@ describe('女装系统问题库扩充与场景差异化改写', () => {
     expect(customVaried[0].question).not.toContain('另外');
     expect(isProductCompatibleWithQuestions('女装', customVaried.map((q) => q.question))).toBe(true);
 
-    // 覆盖所有 38 个内置背景，验证均不会产生冲突或非法问句
+    // 覆盖所有内置背景，验证均不会产生冲突或非法问句
     for (let i = 0; i < BACKGROUNDS.length; i += 1) {
       const bg = BACKGROUNDS[i];
       const varied = diversifyScriptQuestionSeq(baseSeq, {
@@ -172,7 +176,7 @@ describe('女装系统问题库扩充与场景差异化改写', () => {
         productTitle: dress.title,
         productCategory: '女装',
         styleCode: 'friendly',
-        stage: bg.category === '售后反馈相关' ? 'aftersale' : 'presale',
+        stage: bg.category === '售后情境' ? 'aftersale' : 'presale',
         variantIndex: 0,
         seed: 5000 + i,
       });
@@ -182,7 +186,7 @@ describe('女装系统问题库扩充与场景差异化改写', () => {
   });
 
   it('同背景融合多条咨询问题与自定义问句时去重保序并生成综合剧本源', () => {
-    const qaA = QAS.find((q) => q.template_name === '咨询商品尺码选择')!;
+    const qaA = QAS.find((q) => q.template_name === '咨询尺码推荐与偏码情况')!;
     const qaB = QAS.find((q) => q.template_name === '咨询缩水与能否机洗')!;
     const composed = composeMultiQaSource(
       [
