@@ -146,8 +146,13 @@ const SUPPLEMENT_POOLS: Array<{ match: RegExp; exclude?: RegExp; lines: string[]
     lines: ['过两天出门想穿，有点着急', '怕太慢赶不上用'],
   },
   {
-    match: /价保|保价|降价|差价|到手价|优惠券|满减|活动|会员|积分/u,
-    lines: ['想提前把优惠规则弄清楚再下单', '怕买完过两天就降价不划算'],
+    match: /价保|保价|降价|差价/u,
+    lines: ['怕买完过两天就降价不划算', '想提前确认好价保规则再下单'],
+  },
+  {
+    match: /到手价|优惠券|领.{0,3}券|满减|活动|会员|积分/u,
+    exclude: /价保|保价|降价|差价/u,
+    lines: ['想提前把优惠和领券规则弄清楚再下单', '能省一点是一点嘛'],
   },
   {
     match: /色差|颜色|实拍|买家秀|视频/u,
@@ -167,6 +172,9 @@ const GENERAL_SUPPLEMENTS: Record<string, string[]> = {
   impatient: ['在线等，快点回我', '抓紧看下哈'],
   silent: ['麻烦看下'],
 };
+
+const EXISTING_LEAD_IN_RE =
+  /^(?:亲爱的|亲亲|亲|您好|你好呀?|请问|麻烦问一下|想问一下|直接问下|问下|不好意思|我想确认一下|有点拿不准|赶时间|快点问下)/u;
 
 /** 生成本轮买家提问主消息与偶发补充气泡（主消息仍保持单句核心问题，避免干扰规则判定）。 */
 export function buildFlexibleBuyerMessages(
@@ -188,10 +196,11 @@ export function buildFlexibleBuyerMessages(
   } else {
     const wrappers = FLEXIBLE_STYLE_WRAPPERS[styleCode] || FLEXIBLE_STYLE_WRAPPERS.friendly;
     const wrapper = wrappers[Math.floor(rng() * wrappers.length)] || { prefix: '', suffix: '' };
+    const safePrefix = wrapper.prefix && EXISTING_LEAD_IN_RE.test(text) ? '' : wrapper.prefix;
     if (wrapper.suffix) {
-      primary = `${wrapper.prefix}${text.replace(/[？?]$/u, '')}${wrapper.suffix}`;
+      primary = `${safePrefix}${text.replace(/[？?]$/u, '')}${wrapper.suffix}`;
     } else {
-      primary = `${wrapper.prefix}${text}`;
+      primary = `${safePrefix}${text}`;
     }
   }
 
