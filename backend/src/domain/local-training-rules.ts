@@ -736,16 +736,16 @@ const TOPIC_RULES: Array<{
 }> = [
   {
     source: 'aftersale-refund',
-    question: /退货|退款|退钱|运费险|包退|七天无理由|7天无理由|怎么退/u,
-    exclude: /换货|换码|色差|尺码|面料|材质|洗|发货/u,
-    answer: /(?:支持|可以|有的|没有运费险|不含运费险|暂无运费险|有运费险|包退|7天无理由|七天无理由|退货|退款|申请售后|原路退回|联系客服|不影响二次销售|承担运费|退回即可)/u,
-    reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
-    reason: '答复明确说明了退货退款或运费险政策',
+    question: /退货|退款|退钱|运费险|包退|七天无理由|7天无理由|怎么退|(?:错发|漏发|少发|退回|补发|换货).{0,10}运费|开线|污渍|破洞|瑕疵|掉扣|错发|漏发|少发|签收.{0,8}(?:没收到|未收到)|快递.{0,8}(?:没更新|未更新|停滞|丢件|找不到)|异味|有味道/u,
+    exclude: /色差|尺码怎么选|什么尺码|穿什么码/u,
+    answer: /(?:支持|可以|有的|没有运费险|不含运费险|暂无运费险|有运费险|包退|7天无理由|七天无理由|退货|退换|退款|免费补发|安排补发|补发|申请售后|原路退回|联系快递|签收底单|不影响二次销售|运费.{0,6}(?:由我们|商家|全包|承担)|承担运费|退回即可)/u,
+    reject: /不确定|不清楚|不知道|待确认/u,
+    reason: '答复明确说明了售后退换、补发退款、物流核实或运费承担方案',
   },
   {
     source: 'stock-price',
     question: /有货|现货|还有吗|断货|补货|缺货|库存/u,
-    exclude: /退货|运费险|物流|色差|面料|材质|洗/u,
+    exclude: /退货|运费险|物流|色差|面料|材质|洗|错发|漏发|少发|补发/u,
     answer: /(?:有货|有的|现货|库存|补货|缺货|暂时无货|没货|可以拍|直接拍|放心下单|按页面)/u,
     reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
     reason: '答复明确说明了现货库存或补货情况',
@@ -761,7 +761,7 @@ const TOPIC_RULES: Array<{
   {
     source: 'stock-price',
     question: /多少钱|什么价|价格|到手价|活动价|原价|之前.{0,4}价|怎么算|优惠|打折|折扣|便宜|满减|领.{0,3}券|优惠券|包邮|运费|抹零|涨价/u,
-    exclude: /退货|运费险|发货|物流|色差|尺码|面料|材质|洗/u,
+    exclude: /退货|退回|换货|补发|错发|漏发|售后|运费险|发货|物流|色差|尺码|面料|材质|洗/u,
     answer: /(?:券后|到手价|活动价|页面价|原价|实付|活动结束|无法.{0,8}改价|不能.{0,8}(?:改价|按.{0,4}价)|统一标价|店铺券|店铺优惠券|跨店满减|官方立减|优惠|折扣|满减|立减|领券|领取|点击领取|自动抵扣|自动叠加|包邮|不包邮|运费|免邮|按页面|下单.*显示|拍下.*价|可以拍|直接拍)/u,
     reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
     reason: '答复明确说明了价格、优惠计算、领券方式或活动价规则',
@@ -802,7 +802,7 @@ const TOPIC_RULES: Array<{
 
 function assessSimpleTopic(input: ModelReceptionInput): ModelReceptionResult | undefined {
   const question = stripTrailingContextLine(normalizeQuestion(input.question));
-  if (/[\n；;？?]|以及|顺便|还有/u.test(question)) return undefined;
+  if (/[\n；;？?]|以及|顺便|还有(?:个|一个|就是|问|想|请)/u.test(question)) return undefined;
   for (const rule of TOPIC_RULES) {
     if (!rule.question.test(question) || rule.exclude?.test(question)) continue;
     if (isPerfunctory({ question, keyPoints: [], reply: input.reply, buyerText: input.question }) ||
