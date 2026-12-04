@@ -574,15 +574,17 @@ function assessExchangePolicy(input: ModelReceptionInput): ModelReceptionResult 
 function assessFitAndSizing(input: ModelReceptionInput): ModelReceptionResult | undefined {
   const question = stripTrailingContextLine(normalizeQuestion(input.question));
   const isPearFit = /梨形|微胖|胯宽/u.test(question) && /显瘦|遮肉|合适|适合|友好|能穿/u.test(question);
+  const isLengthFit = /衣长|裤长|裙长|袖长|下摆.{0,4}长|压个子|显短|拖地/u.test(question);
+  const isSizeUpChoice = /(?:需要|要不要|用不用|建议).{0,4}(?:拍大|买大|选大|拍小|选小)|(?:拍大|买大|选大|拍小)一码/u.test(question);
   const isSizeDeviation = /偏大|偏小|偏修身|偏宽松|尺码.{0,4}(?:正|标准)|码数.{0,4}(?:正|标准)|(?:常规|平时).{0,4}(?:尺码|码数?).{0,4}(?:拍|选|买|穿)/u.test(question);
   const isSizingGuide = /怎么(?:选|挑)(?:尺码|码数?|合适)|如何(?:选|挑)(?:尺码|码数?)|(?:尺码|码数).{0,4}(?:怎么|如何)(?:选|挑)|(?:选|穿|买|拍|挑)(?:什么|多大|哪个|哪)(?:尺码|码数?|合适)?|(?:推荐|参考).{0,6}(?:尺码|码数?)|(?:身高|体重|胸围|腰围|臀围|三围).{0,24}(?:尺码|码数?|穿什么|选什么|多大)|选码.{0,8}(?:参考|围度|注意)|(?:穿|拍|买|选)\s*[SMLX]{1,4}\s*码.{0,6}(?:合适|可以|行|怎么样)|不知道.{0,4}(?:选|穿|买).{0,4}(?:尺码|码数?)|尺码合适/iu.test(question);
-  if ((!isPearFit && !isSizeDeviation && !isSizingGuide) ||
+  if ((!isPearFit && !isLengthFit && !isSizeUpChoice && !isSizeDeviation && !isSizingGuide) ||
       /[\n；;？?]|以及|顺便|还有|换货|换码|退货|发货|物流|色差|面料|材质|洗|干洗/u.test(question)) return undefined;
 
   const buyerContext = input.history.filter((m) => m.role === 'buyer').map((m) => m.content);
   const result = assessAutomaticReply({ question, buyerText: input.question, keyPoints: [], reply: input.reply, buyerContext }, 2);
   const clauses = input.reply.split(/[，,。；;！!\n]/u).map((part) => part.trim()).filter((part) => !!part && !/[？?]/u.test(part));
-  const selfServiceSizing = isSizingGuide &&
+  const selfServiceSizing = (isSizingGuide || isSizeUpChoice) &&
     /尺码表|码表/u.test(input.reply) &&
     !isAskingForBuyerMeasurements(input.reply);
   if (result.status === 'unsupported' || (result.status === 'partial' && !selfServiceSizing) ||
@@ -592,6 +594,35 @@ function assessFitAndSizing(input: ModelReceptionInput): ModelReceptionResult | 
       reason: result.reason || '尚未给出有效版型或选码建议',
       matchedPoints: [], buyerReply: '', evidence: result.evidence?.slice(0, 2) || [],
     };
+  }
+  if (isLengthFit) {
+    const lengthEvidence = clauses.filter((part) =>
+      /(?:衣长|裤长|裙长|袖长|下摆|长度|厘米|cm|不压个子|不压身高|不会压个子|不拖地|不会拖地|不会显短|不显短|高腰|腰线|拉长比例|到脚踝|盖过|刚好到)/iu.test(part) &&
+      !/不确定|不清楚|不知道|核实|查一下|待确认/u.test(part));
+    if (!lengthEvidence.length) {
+      return {
+        provider: 'local', decisionSource: 'fit-sizing', resolved: false,
+        reason: '回复未说明衣长/裤长/袖长或不同身高的长度适配情况',
+        matchedPoints: [], buyerReply: '', evidence: [],
+      };
+    }
+    return {
+      provider: 'local', decisionSource: 'fit-sizing', resolved: true,
+      reason: '答复说明了衣物长度或身高适配情况',
+      evidence: lengthEvidence.slice(0, 2), matchedPoints: [], buyerReply: '',
+    };
+  }
+  if (isSizeUpChoice) {
+    const sizeUpEvidence = clauses.filter((part) =>
+      /(?:拍大一码|买大一码|选大一码|不用拍大|不需要拍大|按平时|按常规|正码|不偏码|微宽松|偏宽松|宽松剪裁|结合尺码表|对照尺码表)/u.test(part) &&
+      !/不确定|不清楚|不知道|核实|查一下|待确认/u.test(part));
+    if (sizeUpEvidence.length) {
+      return {
+        provider: 'local', decisionSource: 'fit-sizing', resolved: true,
+        reason: '答复结合版型松紧给出了是否需要拍大一码的选码建议',
+        evidence: sizeUpEvidence.slice(0, 2), matchedPoints: [], buyerReply: '',
+      };
+    }
   }
   if (isPearFit) {
     const evidence = clauses.filter((part) =>
@@ -737,6 +768,14 @@ const TOPIC_RULES: Array<{
   },
   {
     source: 'fabric-behavior',
+    question: /(?:洗衣机|机洗).{0,12}(?:还是|或|或者).{0,8}(?:手洗|干洗)|(?:手洗|干洗).{0,12}(?:还是|或|或者).{0,8}(?:洗衣机|机洗)/u,
+    exclude: /含棉|聚酯|色差|尺码|发货|哪里|在哪/u,
+    answer: /(?:不需要干洗|不用干洗|无需干洗|建议.{0,12}手洗|轻柔手洗|冷水手洗|温水.{0,10}手洗|不建议机洗|不支持机洗|可以机洗|可机洗|需要干洗|送干洗|按洗标|水洗标)/u,
+    reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
+    reason: '答复明确说明了洗涤方式建议（手洗/机洗/干洗）',
+  },
+  {
+    source: 'fabric-behavior',
     question: /缩水|掉色|褪色|起球|变形|起皱|褶皱|水温|温度|洗衣袋|水洗|怎么洗|怎么清洗|怎么手洗|应该怎么洗|如何清洗|如何洗/u,
     exclude: /机洗|干洗|晾晒|晾干|晒干|暴晒|阴干|含棉|聚酯|色差|尺码|发货|哪里|在哪/u,
     answer: /(?:不会缩水|不易缩水|不会掉色|不易掉色|不会褪色|不易褪色|不会起球|不易起球|不会变形|不易变形|不会起皱|不易起皱|不怎么掉色|不怎么缩水|不怎么起球|轻微浮色|冷水|温水|常温|30度|30℃|40度|40℃|低温|浸泡|手洗|水洗|轻柔|中性洗涤|洗衣袋|不支持机洗|不建议机洗|养护|反面|挂烫|熨烫|分开洗|固色|洗标|水洗标|缩水|掉色|褪色|起球|变形|起皱|褶皱|浮色)/u,
@@ -753,11 +792,11 @@ const TOPIC_RULES: Array<{
   },
   {
     source: 'order-service',
-    question: /成为.{0,4}会员|加入会员|店铺会员|会员.{0,6}(?:权益|福利|折扣|积分)|新人(?:福利|礼)|积分.{0,6}(?:兑换|怎么用|过期)|改地址|修改地址|修改订单|改收货|改尺码|改颜色|取消订单|催发货|发票|开票|赠品|礼盒|包装|支付方式|完成付款|怎么付款|联系商家|联系客服|(?:尺码表|码表|面料成分|材质信息|洗护说明|洗涤方法|做工.{0,4}细节|订单进度|自己下的订单|出库时间).{0,10}(?:哪里|在哪|怎么看|如何查看)|(?:哪里|在哪|如何|怎样).{0,8}(?:查看|看).{0,8}(?:尺码表|面料成分|材质信息|洗护说明|做工|订单|出库时间)/u,
+    question: /加急|优先(?:发货|出库|安排)|尽快发货|成为.{0,4}会员|加入会员|店铺会员|会员.{0,6}(?:权益|福利|折扣|积分)|新人(?:福利|礼)|积分.{0,6}(?:兑换|怎么用|过期)|改地址|修改地址|修改订单|改收货|改尺码|改颜色|取消订单|催发货|发票|开票|赠品|礼盒|包装|支付方式|完成付款|怎么付款|联系商家|联系客服|(?:尺码表|码表|面料成分|材质信息|洗护说明|洗涤方法|做工.{0,4}细节|订单进度|自己下的订单|出库时间).{0,10}(?:哪里|在哪|怎么看|如何查看)|(?:哪里|在哪|如何|怎样).{0,8}(?:查看|看).{0,8}(?:尺码表|面料成分|材质信息|洗护说明|做工|订单|出库时间)/u,
     exclude: /买家秀|实拍|视频|晒图|物流|快递|色差|退货/u,
-    answer: /(?:加入会员|免费加入|成为会员|会员专属|新人专属|无门槛券|满减券|累积积分|积分|店铺首页|可以的|支持的|可以改|支持修改|帮您改|帮您备注|未发货|已发货|重新拍|申请取消|电子发票|开票|补开发票|有赠品|无赠品|没有赠品|礼盒|包装|防尘|防水|加急|优先发出|尽快发出|微信|支付宝|银行卡|花呗|信用卡|收银台|付款|详情页|商品页|参数|尺码表|水洗标|洗标|标签|吊牌|订单详情|我的订单|订单列表|在线客服|联系客服|客服窗口|点击|下滑)/u,
+    answer: /(?:加急|优先.{0,4}(?:发出|出库|发货|安排)|备注仓库|当天.{0,4}发出|48小时内发出|加入会员|免费加入|成为会员|会员专属|新人专属|无门槛券|满减券|累积积分|积分|店铺首页|可以的|支持的|可以改|支持修改|帮您改|帮您备注|未发货|已发货|重新拍|申请取消|电子发票|开票|补开发票|有赠品|无赠品|没有赠品|礼盒|包装|防尘|防水|尽快发出|微信|支付宝|银行卡|花呗|信用卡|收银台|付款|详情页|商品页|参数|尺码表|水洗标|洗标|标签|吊牌|订单详情|我的订单|订单列表|在线客服|联系客服|客服窗口|点击|下滑)/u,
     reject: /不确定|不清楚|不知道|核实|查一下|待确认/u,
-    reason: '答复明确回应了会员福利、订单服务、支付、查看入口或包装发票问题',
+    reason: '答复明确回应了加急发货、会员福利、订单服务、支付、查看入口或包装发票问题',
   },
 ];
 

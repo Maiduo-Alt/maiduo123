@@ -760,7 +760,7 @@ export function diversifyScriptQuestionSeq(
       // 若本轮核心问题属于价保/优惠/会员/订单/发票/支付/现货等通用服务问题，不硬拼体型/面料类人设前缀以免跨意图违和或干扰判定
       const body = stripLeadingGreeting(text);
       const isGenericServiceQuestion =
-        /价保|保价|差价|优惠券|满减|到手价|活动价|会员|新人福利|积分|发票|开票|改地址|取消订单|支付方式|花呗|分期|抹零|涨价|直播间/u.test(body);
+        /价保|保价|差价|优惠券|满减|到手价|活动价|会员|新人福利|积分|发票|开票|改地址|取消订单|支付方式|花呗|分期|抹零|涨价|直播间|加急|优先发货|现货|库存|断码|补货|发货|截单|快递|顺丰|偏远|赠品|礼盒/u.test(body);
       const alreadyHasContext = persona ? persona.duplicateCheck.test(body) : false;
       let opener = '';
       if (persona && !alreadyHasContext && !isGenericServiceQuestion) {
