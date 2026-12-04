@@ -241,4 +241,27 @@ describe('L1 测试报告（AT20261203-5774）P0 误判与 P2 模板语病全量
       }
     }
   });
+
+  it('L2 AT20261204-5081 S5013 R2 & S5016 R1：售后错发运费全包与开线污渍三步方案必须路由到 aftersale-refund 并直接通过；纯推诿仍严格拦截', () => {
+    const aftersaleReply =
+      '亲爱的非常抱歉给您带来不好的体验，请您放心，我马上为您处理哦~麻烦拍一下快递面单和商品问题部位的照片发我核实一下，确认后立刻为您安排免费补发或退换货/全额退款，来回运费全部由我们承担，一定给您处理满意呢~';
+
+    const s5013 = assessLocalTrainingRules(
+      makeInput('麻烦问一下，错发漏发退回或补发的运费是不是你们全包呢？', aftersaleReply),
+    );
+    expect(s5013?.resolved).toBe(true);
+    expect(s5013?.decisionSource).toBe('aftersale-refund');
+
+    const s5016 = assessLocalTrainingRules(
+      makeInput('刚拆开就发现领口开线了，袖子上还有一块污渍！', aftersaleReply),
+    );
+    expect(s5016?.resolved).toBe(true);
+    expect(s5016?.decisionSource).toBe('aftersale-refund');
+
+    // 纯推诿/只说核实没有给出具体方案的回复，仍必须严格拦截
+    const pureStall = assessLocalTrainingRules(
+      makeInput('刚拆开就发现领口开线了，袖子上还有一块污渍！', '亲爱的抱歉，我先帮您核实一下哦~'),
+    );
+    expect(pureStall?.resolved).toBe(false);
+  });
 });
