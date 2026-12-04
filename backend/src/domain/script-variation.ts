@@ -452,7 +452,7 @@ const PHRASE_REWRITES: Array<{ pattern: RegExp; variants: string[] }> = [
   },
   {
     pattern: /有没有/u,
-    variants: ['带不带', '具体有没有', '是否配有'],
+    variants: ['有没有', '目前有没有', '具体有没有'],
   },
   {
     pattern: /可以吗[？?]?$/u,

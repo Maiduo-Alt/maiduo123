@@ -190,4 +190,55 @@ describe('L1 测试报告（AT20261203-5774）P0 误判与 P2 模板语病全量
     expect(r2?.decisionSource).toBe('fit-sizing');
     expect(r2?.reason).toContain('长度');
   });
+
+  it('AT20261204-4187 S4999 R2 & S5004 R2：到手价算式/领券指引与正面拒绝过期活动价均必须直接通过', () => {
+    const s4999 = assessLocalTrainingRules(
+      makeInput(
+        '你好呀，请问具体是怎么算出来的，我需要手动领哪些券呀？',
+        '亲亲，到手价计算公式是：页面活动价（150.91元）－ 您手动领取的店铺优惠券（在商品详情页价格下方点击领取）－ 系统结算时自动叠加的平台跨店满减/官方立减 = 结算页最终实付到手价哦~只需手动领一下店铺券，平台满减会自动抵扣哈~',
+      ),
+    );
+    expect(s4999?.resolved).toBe(true);
+    expect(s4999?.decisionSource).toBe('stock-price');
+
+    const s5004 = assessLocalTrainingRules(
+      makeInput(
+        '还能不能按之前的活动价卖给我呀？',
+        '亲亲实在不好意思呢，之前的限时促销活动结束后系统已自动恢复当前页面价（499.00元），暂时无法按过期活动价手动改价哦~不过您可以领取详情页的店铺优惠券并叠加当前平台满减，同样非常划算，而且支持7天价保和运费险，亲亲放心选购哈~',
+      ),
+    );
+    expect(s5004?.resolved).toBe(true);
+    expect(s5004?.decisionSource).toBe('stock-price');
+  });
+
+  it('AT20261204-4187 S5000 R3 & R4：防走光/内搭直答通过，答非所问聊浅深色风格不误放行', () => {
+    const s5000r3 = assessLocalTrainingRules(
+      makeInput(
+        '亲，宽肩或者胸围偏丰满穿前襟实际穿着会不会紧绷走光？',
+        '亲亲请放心，这款面料织密度高、厚度适中，正常穿着不会透也不会走光哦~如果您选的是浅色系或在强光下比较在意，建议搭配浅色、肉色或无痕内搭，穿着会更安心且完全不显痕呢~',
+      ),
+    );
+    expect(s5000r3?.resolved).toBe(true);
+    expect(s5000r3?.decisionSource).toBe('garment-spec');
+
+    const s5000r4OffTopic = assessLocalTrainingRules(
+      makeInput(
+        '麻烦问一下，浅色款在阳光下需要搭打底吗？',
+        '亲亲，浅色系上身更清新温柔、显轻盈减龄，外出拍照特别亮眼；深色系上身更显瘦干练、沉稳显气场，日常通勤也更耐脏哦~',
+      ),
+    );
+    expect(s5000r4OffTopic?.resolved).not.toBe(true);
+  });
+
+  it('AT20261204-4187 P2：不出现前缀重复叠加（麻烦问一下，亲，麻烦问一下），且优惠券问题不附带降价补充气泡', () => {
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const m = buildFlexibleBuyerMessages('亲，麻烦问一下，怎么成为店铺会员，关注店铺有什么新人福利吗？', 'friendly', false, seed, true);
+      expect(m.primary).not.toMatch(/麻烦问一下.*麻烦问一下|请问.*请问|亲，.*亲，/u);
+
+      const coupon = buildFlexibleBuyerMessages('店铺现在有没有优惠券可以领，在哪里领？', 'friendly', false, seed, true);
+      if (coupon.supplement) {
+        expect(coupon.supplement).not.toContain('降价');
+      }
+    }
+  });
 });
