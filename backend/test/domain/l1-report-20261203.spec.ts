@@ -123,4 +123,71 @@ describe('L1 测试报告（AT20261203-5774）P0 误判与 P2 模板语病全量
       }
     }
   });
+
+  it('AT20261204-1052 S4995 R1：带人设前缀的加急优先发货提问，正面答复必须直接通过', () => {
+    const res = assessLocalTrainingRules(
+      makeInput(
+        '【商品链接】https://haohuo.jinritemai.com/views/product/item2?id=3407\n麻烦问一下，我身高170出头平时买衣服老怕偏短，平时周末就要穿，现在下单能帮我加急优先发货吗？',
+        '亲亲理解您着急穿的心情呢~这款目前有现货，您下单付款后把订单号发给我，我马上帮您备注仓库优先安排加急出库，尽量当天为您发出，最晚不超过48小时，请您放心哈~',
+      ),
+    );
+    expect(res?.resolved).toBe(true);
+    expect(res?.decisionSource).toBe('order-service');
+  });
+
+  it('AT20261204-1052 S4996 R1：洗衣机/手洗/干洗选择类提问正面答复必须通过，且不影响原机洗预检用例', () => {
+    const res = assessLocalTrainingRules(
+      makeInput(
+        '亲，在吗？\n亲，平时可以放洗衣机洗吗，还是建议手洗或干洗呢？',
+        '亲亲，这款不需要干洗哦~平时用30℃以下温水加中性洗涤剂轻柔手洗就可以呢，不要用热水洗也不要长时间浸泡，洗后平铺阴干、避免暴晒就能保持面料柔软和版型挺括哈~',
+      ),
+    );
+    expect(res?.resolved).toBe(true);
+    expect(res?.decisionSource).toBe('fabric-behavior');
+
+    // 确保原有 release-local-judge.sh 机洗预检用例仍走 wash-guidance
+    const washCheck = assessLocalTrainingRules({
+      judgmentVersion: 2,
+      question: '能机洗吗？',
+      reply: '不建议机洗，建议冷水轻柔手洗，收到以水洗标为准。',
+      goals: [],
+      history: [{ role: 'buyer', content: '能机洗吗？' }],
+      facts: { product: { title: '测试服装', attributes: [{ name: '材质', value: '其他' }] } },
+    });
+    expect(washCheck?.resolved).toBe(true);
+    expect(washCheck?.decisionSource).toBe('wash-guidance');
+  });
+
+  it('AT20261204-1052 S4988 R3：想要宽松遮肉需要拍大一码吗，结合版型与正码答复必须通过', () => {
+    const res = assessLocalTrainingRules(
+      makeInput(
+        '你好呀，请问想要稍微宽松一点的遮肉效果，需要拍大一码吗？',
+        '亲亲请放心，这款是A字/立体微宽松剪裁，自然腰线配微张下摆，对微胖和梨形身材包容度非常好，能有效修饰胯部和腰腹线条、遮肉显瘦不臃肿哦~尺码齐全正码不偏码，结合尺码表胸围腰围选购就很合身呢~',
+      ),
+    );
+    expect(res?.resolved).toBe(true);
+    expect(res?.decisionSource).toBe('fit-sizing');
+  });
+
+  it('AT20261204-1052 S4997 R1/R2：问衣长/袖长身高适配但客服未答长度或答成洗护，仍严格判不通过且给出准确理由', () => {
+    const r1 = assessLocalTrainingRules(
+      makeInput(
+        '麻烦问一下，高个子穿袖长和下摆长度够不够，容不容易显短？',
+        '亲爱的，在的呢~亲亲，这款是正码不偏码，合身微宽松版型很修饰身材比例，按常规尺码选就行（85-98斤建议S码、98-112斤M码），不合适支持7天无理由退换货和运费险哦~',
+      ),
+    );
+    expect(r1?.resolved).toBe(false);
+    expect(r1?.decisionSource).toBe('fit-sizing');
+    expect(r1?.reason).toContain('长度');
+
+    const r2 = assessLocalTrainingRules(
+      makeInput(
+        '亲，想挑件办公室日常能穿、好打理的，小个子穿这款衣长或裤长实际穿着会不会太长压个子呀？',
+        '亲亲请放心，这款面料经过固色和防缩水抗皱处理，建议30℃以下温水轻柔手洗，不需要干洗呢~',
+      ),
+    );
+    expect(r2?.resolved).toBe(false);
+    expect(r2?.decisionSource).toBe('fit-sizing');
+    expect(r2?.reason).toContain('长度');
+  });
 });
