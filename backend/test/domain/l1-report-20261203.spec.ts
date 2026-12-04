@@ -264,4 +264,33 @@ describe('L1 测试报告（AT20261203-5774）P0 误判与 P2 模板语病全量
     );
     expect(pureStall?.resolved).toBe(false);
   });
+
+  it('L3 AT20261204-3281 S5025 R5 & S5022 R3：深浅色分开洗打理与售后色差不满（含7天无理由+运费险）均必须直接通过', () => {
+    const s5025 = assessLocalTrainingRules(
+      makeInput(
+        '麻烦问一下，深浅色分开洗的话，平时打理麻烦吗？',
+        '亲亲，建议清洗时深浅色衣物分开洗哦~虽然这款面料经过固色处理正常不易掉色，但深浅分开并用30℃以下温水加中性洗涤剂轻柔手洗、避免热水久泡和暴晒，更能防止意外串色并保持颜色亮丽如新呢~',
+      ),
+    );
+    expect(s5025?.resolved).toBe(true);
+    expect(s5025?.decisionSource).toBe('fabric-behavior');
+
+    const s5022 = assessLocalTrainingRules(
+      makeInput(
+        '你好呀，请问我买东西比较看重细节，收到检查了一下不太满意，收到衣服感觉实物颜色和详情页图片差别好大，很不满意！',
+        '亲亲，商品均为实物实拍，因光线和屏幕显示可能存在细微色差，不影响日常使用哦~您可以在详情页下方的【商品评价/买家秀】专区以及商品主图轮播处查看其他买家的实拍图和视频，咱们也支持7天无理由退换货+运费险，放心选购呢~',
+      ),
+    );
+    expect(s5022?.resolved).toBe(true);
+    expect(s5022?.decisionSource).toBe('aftersale-refund');
+
+    // 售后色差不满但客服未给任何退换方案，不应通过 aftersale-refund
+    const noAftersaleSolution = assessLocalTrainingRules(
+      makeInput(
+        '收到衣服感觉实物颜色和详情页图片差别好大，很不满意！',
+        '亲亲，不同手机屏幕显示不同，有轻微色差是正常现象哦~',
+      ),
+    );
+    expect(noAftersaleSolution?.resolved).not.toBe(true);
+  });
 });
