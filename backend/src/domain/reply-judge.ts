@@ -133,11 +133,38 @@ export function hasStance(reply: string): boolean {
   return false;
 }
 
-/** 敷衍判定：语气词模板 / 净长度过短 / 复读买家原话 / 同一道题内与上一条回复重复
+/** 明显敷衍、态度消极或推诿踢皮球回复（如「随便吧，你自己看详情页」「爱买不买」「管不了」等）。 */
+export function isDismissiveOrRudeReply(reply: string): boolean {
+  const text = String(reply || '').trim();
+  if (!text) return false;
+  if (/(?:随便吧|随便你|随便选|爱买不买|爱要不要|不想买就算了|不买拉倒|爱咋咋地|关我什么事|跟我没关系|自己看着办|懒得理|别问我|你自己看|(?<!您(?:可以|可|能))自己看详情页|(?<!您(?:可以|可|能))自己看页面|自己查去|爱退不退|管不了|爱投诉投诉)/u.test(text)) {
+    return true;
+  }
+  if (/^(?:亲|亲亲|您好|你好|不好意思|抱歉|不好意思亲|嗯|哦|[，,。！!？?~\s])*(?:不知道|不清楚|不明白|没办法|解决不了|帮不了|处理不了)(?:哦|呀|哈|呢|啦|啊|[，,。！!？?~\s])*$/u.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+/** 去除标点空白与常见亲昵称呼（亲爱的/亲亲/宝宝/宝子/小姐姐/小仙女/亲等）后的有效字数。 */
+export function effectiveReplyLength(reply: string): number {
+  const withoutAffection = String(reply || '')
+    .replace(/亲爱的|亲亲|宝宝|宝子|小仙女|小姐姐|小可爱|美女|帅哥|宝贝|亲/gu, '');
+  const stripped = withoutAffection.replace(/[\s~～!！?？。，,、.…—\-_=+*#@$%^&()（）\[\]【】"'’“”：:;；]/g, '');
+  return stripped.length;
+}
+
+/** 有效字数不足（除去符号与亲昵词后 ≤ 5 个字，即未高于 5 个字）判定为敷衍。 */
+export function isTooShortPerfunctoryReply(reply: string, minEffectiveChars = 6): boolean {
+  return effectiveReplyLength(reply) < minEffectiveChars;
+}
+
+/** 敷衍判定：语气词模板 / 明显敷衍推诿 / 净长度过短 / 复读买家原话 / 同一道题内与上一条回复重复
  *  （调用方契约：prevAgentText 只传同一 seq 内的上一条；跨题重复是正常短答复，不算敷衍）。 */
 export function isPerfunctory(ctx: JudgeContext): boolean {
   const reply = String(ctx.reply || '').trim();
   if (!reply) return true;
+  if (isDismissiveOrRudeReply(reply)) return true;
   const stripped = reply.replace(/[\s~～!！?？。，,、.…—\-_=+*#@$%^&()（）\[\]【】"'’“”：:;；]/g, '');
   if (stripped.length <= 1) return true;
   let remainder = stripped;
@@ -195,9 +222,9 @@ export function isHedge(reply: string): boolean {
 /** 客服仍在核实“是否如此”，并没有给出确定的结果。 */
 export function isPendingVerification(reply: string): boolean {
   if (!/(核实|确认一下|帮[您你我]?确认|查一下|查下|查询|帮[您你我]?看看)/u.test(reply)) return false;
-  // 若已给出明确售后处理方案或运费承担承诺（如免费补发/退换货/全额退款/运费由我们承担），
-  // 索要面单或瑕疵照片核实属于正常售后流程，绝非推诿等待。
-  if (/(?:免费补发|安排补发|补发或(?:退换|退款)|退换货|全额退款|退货退款|运费.{0,6}(?:由我们|商家|全包|我方)承担|包(?:来回)?运费)/u.test(reply)) {
+  // 若已给出明确售后处理方案、物流催派承诺、延迟发货加急/赔付或运费承担承诺，
+  // 附带核实订单/物流轨迹属于正常售后流程，绝非推诿等待。
+  if (/(?:免费补发|安排补发|补发或(?:退换|退款)|退换货|全额退款|退货退款|运费.{0,6}(?:由我们|商家|全包|我方)承担|包(?:来回)?运费|联系.{0,6}(?:快递|物流|网点).{0,16}(?:催派|催件|加急|跟进)|加急催派|催件结果|安排催派|帮您催件|为您催件|优先加急(?:打包|发出|发货|出库)|备注仓库.{0,10}(?:优先|加急)|延迟发货(?:赔付|补偿)|按规则.{0,10}(?:赔付|补偿)|申请.{0,8}(?:赔付|补偿))/u.test(reply)) {
     return false;
   }
   // 后面或前面若已明确回答了结果/政策（如支持7天价保、有现货、支持退换、机洗/手洗、包边/锁边等），不能因为顺带说「后续随时联系为您核实」就误判成推诿等待。

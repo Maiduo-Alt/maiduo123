@@ -72,8 +72,39 @@ export function isScriptInTaskScope(script: ScopeTargetScript, scope?: TaskScope
   return true;
 }
 
+const LEVEL_ORDER = ['L1', 'L2', 'L3', 'L4'];
+
+/** 按 L1 → L2 → L3 → L4 规范排序并去重任务难度列表。 */
+export function sortTaskLevels(taskLevels?: any): string[] {
+  const list = Array.isArray(taskLevels) ? taskLevels.map(String).filter(Boolean) : [];
+  return [...new Set(list)].sort((a, b) => {
+    const ia = LEVEL_ORDER.indexOf(a);
+    const ib = LEVEL_ORDER.indexOf(b);
+    if (ia === -1 && ib === -1) return a.localeCompare(b);
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
+}
+
 /** 任务允许的难度档位；空数组表示不限制。 */
 export function isLevelAllowedByTask(level: string, taskLevels?: any): boolean {
   const list = Array.isArray(taskLevels) ? taskLevels.map(String) : [];
   return list.length === 0 || list.includes(level);
 }
+
+/**
+ * 任务内难度阶梯解锁校验：
+ * 学员必须按 L1 → L2 → L3 → L4 顺序，先在本任务中完成前置难度并达标后，才开放更高等级难度。
+ * 返回 null 表示当前难度在任务内已解锁，否则返回中文拦截提示。
+ */
+export function getTaskLevelLockReason(level: string, taskLevels?: any, passedLevels?: any): string | null {
+  const sorted = sortTaskLevels(taskLevels);
+  const idx = sorted.indexOf(String(level));
+  if (idx <= 0) return null;
+  const passed = new Set((Array.isArray(passedLevels) ? passedLevels : []).map(String));
+  const missingPrereq = sorted.slice(0, idx).find((req) => !passed.has(req));
+  if (!missingPrereq) return null;
+  return `请先在本任务中完成 ${missingPrereq} 并达标后，再解锁 ${level} 难度`;
+}
+

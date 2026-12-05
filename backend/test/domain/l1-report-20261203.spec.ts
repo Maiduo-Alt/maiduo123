@@ -293,4 +293,24 @@ describe('L1 测试报告（AT20261203-5774）P0 误判与 P2 模板语病全量
     );
     expect(noAftersaleSolution?.resolved).not.toBe(true);
   });
+
+  it('L4 报告（AT20261205-1739）售后物流催件（S5085）与延迟发货赔付（S5086）正面答复直接通过', () => {
+    const s5085 = assessLocalTrainingRules(
+      makeInput(
+        '亲，你们能帮我联系快递核实催一下吗？',
+        '好的亲亲，实在抱歉让您久等了！我马上联系对应快递网点核实中转轨迹并为您加急催派，催件结果和最新物流进展有消息我第一时间在聊天里同步给您，请您放心，亲亲放心选购哈~',
+      ),
+    );
+    expect(s5085?.resolved).toBe(true);
+    expect(s5085?.decisionSource).toBe('aftersale-refund');
+
+    const s5086 = assessLocalTrainingRules(
+      makeInput(
+        '延迟发货按平台规则是不是有赔付或补偿呢？',
+        '亲爱的实在抱歉让您久等了！我马上帮您核实订单并备注仓库今日优先加急打包发出；如确实超过承诺发货时效，平台和店铺支持按规则为您申请延迟发货赔付或补偿，请您放心哈~',
+      ),
+    );
+    expect(s5086?.resolved).toBe(true);
+    expect(s5086?.decisionSource).toBe('aftersale-refund');
+  });
 });

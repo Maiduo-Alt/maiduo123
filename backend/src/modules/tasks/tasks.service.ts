@@ -3,6 +3,7 @@ import { DbService } from '../../db/db.service';
 import { BizError, ERR } from '../../common/errors';
 import { nextNo } from '../../common/ids';
 import { AuthUser } from '../../common/decorators';
+import { sortTaskLevels } from '../../domain/task-scope';
 
 interface TargetInput {
   metric: 'total_score' | 'first_response' | 'timeout_count';
@@ -154,6 +155,7 @@ export class TasksService {
     if (!body.name) throw new BizError(ERR.PARAM, '任务名称不能为空');
     if (!body.levels?.length) throw new BizError(ERR.PARAM, '请选择难度档位');
     if (!body.deadline) throw new BizError(ERR.PARAM, '请设置截止时间');
+    const sortedLevels = sortTaskLevels(body.levels);
     const taskNo = nextNo('TK');
     const task = await this.db.one<{ id: number }>(
       `INSERT INTO tasks (task_no, name, levels, scope_type, scope_value, start_at, deadline, target_count, status, created_by)
@@ -161,12 +163,12 @@ export class TasksService {
       [
         taskNo,
         body.name,
-        JSON.stringify(body.levels),
+        JSON.stringify(sortedLevels),
         body.scopeType || 'all',
         JSON.stringify(body.scopeValue || {}),
         body.startAt || new Date().toISOString(),
         body.deadline,
-        body.levels.length,
+        sortedLevels.length,
         user.id,
       ]
     );

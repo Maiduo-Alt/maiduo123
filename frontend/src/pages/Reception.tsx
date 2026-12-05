@@ -1112,10 +1112,10 @@ export default function Reception() {
                   任务编号 <b>{task.taskNo}</b>
                 </span>
                 <span>
-                  允许难度 <b>{(task.levels || []).join(' / ')}</b>
+                  允许难度 <b>{['L1', 'L2', 'L3', 'L4'].filter((l) => (task.levels || []).includes(l)).join(' / ') || (task.levels || []).join(' / ')}</b>
                 </span>
                 <span>
-                  需通过 <b>{(task.levels || []).join(' / ')}</b>，当前 <b>{(task.passedLevels || task.myPassedLevels || []).join(' / ') || '暂无'}</b>
+                  需通过 <b>{['L1', 'L2', 'L3', 'L4'].filter((l) => (task.levels || []).includes(l)).join(' / ') || (task.levels || []).join(' / ')}</b>，当前 <b>{['L1', 'L2', 'L3', 'L4'].filter((l) => (task.passedLevels || task.myPassedLevels || []).includes(l)).join(' / ') || '暂无'}</b>
                 </span>
                 <span>
                   截止 <b>{dayjs(task.deadline).format('YYYY-MM-DD HH:mm')}</b>
@@ -1141,11 +1141,25 @@ export default function Reception() {
         )}
         <Typography.Paragraph type="secondary">
           {task
-            ? '选择任务允许的难度开始训练；结束后系统会自动判定本次是否达成任务目标。'
+            ? '请按难度顺序逐级完成任务训练；完成当前难度并达标后，系统将自动开放下一等级难度。'
             : '选择难度后进入接待席。系统会按难度同时接入 1～4 名模拟买家，每个会话独立计时并按抖店客服工作台的考核口径评分。'}
         </Typography.Paragraph>
         <Row gutter={16} style={{ marginTop: 8 }}>
-          {levels.map((level) => (
+          {levels.map((level) => {
+            const sortedTaskLevels = task
+              ? ['L1', 'L2', 'L3', 'L4'].filter((l) => (task.levels || []).includes(l))
+              : [];
+            const taskPassedLevels: string[] = task ? task.passedLevels || task.myPassedLevels || [] : [];
+            const isTaskAllowed = !task || sortedTaskLevels.includes(level.code);
+            const taskIdx = sortedTaskLevels.indexOf(level.code);
+            const missingTaskPrereq =
+              task && isTaskAllowed && taskIdx > 0
+                ? sortedTaskLevels.slice(0, taskIdx).find((req) => !taskPassedLevels.includes(req))
+                : undefined;
+            const isTaskLevelLocked = Boolean(missingTaskPrereq);
+            const isTaskLevelPassed = Boolean(task && taskPassedLevels.includes(level.code));
+            const cardLocked = !level.unlocked || isTaskLevelLocked;
+            return (
             <Col span={6} key={level.code}>
               <Card
                 size="small"
@@ -1155,11 +1169,13 @@ export default function Reception() {
                   </span>
                 }
                 extra={
-                  // 方案 4.4：未解锁的档位优先提示（即使是任务允许的难度，也不能跳过解锁）
-                  !level.unlocked ? (
+                  // 方案 4.4 + 任务内阶梯解锁：未解锁的档位优先提示，需先通过前置难度达标后再开放更高难度
+                  cardLocked ? (
                     <Tag color="orange">未解锁</Tag>
+                  ) : isTaskLevelPassed ? (
+                    <Tag color="green">已通过</Tag>
                   ) : task ? (
-                    (task.levels || []).includes(level.code) ? (
+                    isTaskAllowed ? (
                       <Tag color="blue">任务允许</Tag>
                     ) : (
                       <Tag>任务不允许</Tag>
@@ -1174,7 +1190,11 @@ export default function Reception() {
                   <br />
                   响应等待口径：{level.waitTolerance > 1 ? '宽松（×1.5）' : '标准'}
                 </Typography.Paragraph>
-                {!level.unlocked ? (
+                {isTaskLevelLocked ? (
+                  <Typography.Paragraph type="warning" style={{ fontSize: 12, marginBottom: 8 }}>
+                    未解锁：请先在本任务中完成 {missingTaskPrereq} 并达标后，自动开放 {level.code} 难度。
+                  </Typography.Paragraph>
+                ) : !level.unlocked ? (
                   <Typography.Paragraph type="warning" style={{ fontSize: 12, marginBottom: 8 }}>
                     未解锁：先在上一档达标 {level.requiredStreak ?? 1} 次，或让带教/管理员在《账号》里为你开放这个难度。
                   </Typography.Paragraph>
@@ -1210,7 +1230,7 @@ export default function Reception() {
                 <Button
                   type="primary"
                   block
-                  disabled={!level.unlocked || (!!task && !(task.levels || []).includes(level.code))}
+                  disabled={cardLocked || (!!task && !isTaskAllowed)}
                   onClick={() =>
                     // 任务训练由客服发起，不能带「本局覆盖」（后端只允许管理员/主管指定）
                     start(
@@ -1225,11 +1245,12 @@ export default function Reception() {
                     )
                   }
                 >
-                  {task ? '开始任务训练' : '开始接待'}
+                  {task ? (isTaskLevelPassed ? '再次训练' : '开始任务训练') : '开始接待'}
                 </Button>
               </Card>
             </Col>
-          ))}
+            );
+          })}
         </Row>
         <Alert type="info" showIcon style={{ marginTop: 16 }} message="接待过程中请留意每个会话的倒计时，超过时限会被记为一次超时并扣分。" />
       </div>

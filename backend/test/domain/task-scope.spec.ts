@@ -1,4 +1,4 @@
-import { isLevelAllowedByTask, isScriptInTaskScope } from '../../src/domain/task-scope';
+import { getTaskLevelLockReason, isLevelAllowedByTask, isScriptInTaskScope, sortTaskLevels } from '../../src/domain/task-scope';
 
 describe('训练任务的剧本范围限定（方案 F6-03）', () => {
   const script = { id: 7, category: '售后', productIds: [1, 2] };
@@ -76,5 +76,14 @@ describe('训练任务的剧本范围限定（方案 F6-03）', () => {
     expect(isLevelAllowedByTask('L3', ['L1', 'L2'])).toBe(false);
     expect(isLevelAllowedByTask('L4', [])).toBe(true);
     expect(isLevelAllowedByTask('L4', undefined)).toBe(true);
+  });
+
+  it('任务难度规范排序与阶梯解锁：学员需在本任务通过前置难度后才开放更高难度', () => {
+    expect(sortTaskLevels(['L1', 'L3', 'L4', 'L2', 'L2'])).toEqual(['L1', 'L2', 'L3', 'L4']);
+    expect(getTaskLevelLockReason('L1', ['L1', 'L3', 'L4', 'L2'], [])).toBeNull();
+    expect(getTaskLevelLockReason('L2', ['L1', 'L3', 'L4', 'L2'], [])).toContain('先在本任务中完成 L1');
+    expect(getTaskLevelLockReason('L3', ['L1', 'L3', 'L4', 'L2'], ['L1'])).toContain('先在本任务中完成 L2');
+    expect(getTaskLevelLockReason('L2', ['L1', 'L3', 'L4', 'L2'], ['L1'])).toBeNull();
+    expect(getTaskLevelLockReason('L4', ['L1', 'L3', 'L4', 'L2'], ['L1', 'L2', 'L3'])).toBeNull();
   });
 });

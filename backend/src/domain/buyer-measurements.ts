@@ -64,15 +64,27 @@ export function buyerMeasurements(sessionId: number, buyerTexts: string[]): Buye
     { heightCm: 170, weightJin: 116, bustCm: 89, waistCm: 71, hipCm: 95, shoulderCm: 39 },
   ];
 
-  const pool = /小个子|压个子|155以下/u.test(text)
-    ? petitePairs
-    : /高个子|170以上|170出头/u.test(text)
-      ? tallPairs
-      : /微胖|大码|最大码|偏胖|135斤|140斤/u.test(text)
-        ? curvyPairs
-        : /偏瘦|娇小骨架/u.test(text)
-          ? slimPairs
-          : standardPairs;
+  let pool = standardPairs;
+  for (const item of buyerTexts || []) {
+    const segment = String(item || '');
+    if (!segment) continue;
+    if (/小个子|压个子|155以下/u.test(segment)) {
+      pool = petitePairs;
+      break;
+    }
+    if (/高个子|170以上|170出头/u.test(segment)) {
+      pool = tallPairs;
+      break;
+    }
+    if (/微胖|大码|最大码|偏胖|135斤|140斤/u.test(segment)) {
+      pool = curvyPairs;
+      break;
+    }
+    if (/偏瘦|娇小骨架/u.test(segment)) {
+      pool = slimPairs;
+      break;
+    }
+  }
   const generated = pool[idx % pool.length];
 
   const parsedHeight = pair ? Number(pair[1]) : height ? Number(height[1]) : meters ? 100 + Number(meters[1]) : undefined;

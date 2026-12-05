@@ -1,4 +1,4 @@
-import { judgeReply, isYesNoQuestion, hasStance, hasCompatibleStance, isPerfunctory, isHedge, isPendingVerification, supportsMachineWash } from '../../src/domain/reply-judge';
+import { judgeReply, isYesNoQuestion, hasStance, hasCompatibleStance, isPerfunctory, isDismissiveOrRudeReply, effectiveReplyLength, isTooShortPerfunctoryReply, isHedge, isPendingVerification, supportsMachineWash } from '../../src/domain/reply-judge';
 
 it('确认机洗才表示可以水洗，否定和不确定不作肯定推断', () => {
   expect(supportsMachineWash('亲亲，这款是支持机洗的哦，建议您将衣服翻面清洗')).toBe(true);
@@ -184,5 +184,31 @@ describe('综合判定（客户口径决策表）', () => {
     };
     expect(isPerfunctory({ ...ctx, reply: '胯宽能穿吗？' })).toBe(true);
     expect(isPerfunctory({ ...ctx, reply: '我怕不合适，能保证吗？' })).toBe(true);
+  });
+
+  it('明显敷衍/推诿回复拦截与去除符号亲昵词后字数 ≤ 5 判定敷衍', () => {
+    expect(isDismissiveOrRudeReply('随便吧，你自己看详情页')).toBe(true);
+    expect(isPerfunctory({ ...base, reply: '随便吧，你自己看详情页' })).toBe(true);
+    expect(isDismissiveOrRudeReply('您可以在详情页下方查看买家秀哦')).toBe(false);
+
+    expect(effectiveReplyLength('亲亲，可以的哦~')).toBe(4);
+    expect(isTooShortPerfunctoryReply('亲亲，可以的哦~')).toBe(true);
+    expect(effectiveReplyLength('宝子，亲，可以穿的呀！')).toBe(5);
+    expect(isTooShortPerfunctoryReply('宝子，亲，可以穿的呀！')).toBe(true);
+    expect(effectiveReplyLength('宝宝，好的，支持退换！')).toBe(6);
+    expect(isTooShortPerfunctoryReply('宝宝，好的，支持退换！')).toBe(false);
+  });
+
+  it('L4 售后物流催件与延迟发货加急赔付承诺不误判为待核实等待', () => {
+    expect(
+      isPendingVerification(
+        '好的亲亲，实在抱歉让您久等了！我马上联系对应快递网点核实中转轨迹并为您加急催派，催件结果和最新物流进展有消息我第一时间在聊天里同步给您，请您放心，亲亲放心选购哈~',
+      ),
+    ).toBe(false);
+    expect(
+      isPendingVerification(
+        '亲爱的实在抱歉让您久等了！我马上帮您核实订单并备注仓库今日优先加急打包发出；如确实超过承诺发货时效，平台和店铺支持按规则为您申请延迟发货赔付或补偿，请您放心哈~',
+      ),
+    ).toBe(false);
   });
 });

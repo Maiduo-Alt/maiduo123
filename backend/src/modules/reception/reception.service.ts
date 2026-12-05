@@ -28,7 +28,7 @@ import { allocateStyles, normalizeRatios } from '../../domain/style-ratio';
 import { shouldAbortAsDisconnected } from '../../domain/disconnect';
 import { computeResponseRounds, weightedAvgResponseSec } from '../../domain/response-rounds';
 import { judgeValidReplies } from '../../domain/reply-validity';
-import { isHedge, isOnlyPromiseOrWaitReply, isPendingVerification, isPerfunctory, supportsMachineWash } from '../../domain/reply-judge';
+import { isDismissiveOrRudeReply, isHedge, isOnlyPromiseOrWaitReply, isPendingVerification, isPerfunctory, isTooShortPerfunctoryReply, supportsMachineWash } from '../../domain/reply-judge';
 import { cloneParams } from '../../domain/params';
 import { buildSimulatedOrder, orderStageForQuestion, OrderStage, SimulatedOrder, OrderProductRef, inferQuantityFromTexts } from '../../domain/order';
 import {
@@ -37,7 +37,7 @@ import {
   findBusinessAction,
   renderActionPhrase,
 } from '../../domain/business-actions';
-import { isLevelAllowedByTask, isScriptInTaskScope } from '../../domain/task-scope';
+import { getTaskLevelLockReason, isLevelAllowedByTask, isScriptInTaskScope } from '../../domain/task-scope';
 import { isProductCompatibleWithQuestions } from '../../domain/product-consistency';
 import { materializeQuestionsForSession, materializeQuestionWithProduct } from '../../domain/product-material';
 import { conversationTopic, evaluateSemanticReply, getGoalProgress, isNaturalClosingReply, selectNextQuestion } from '../../domain/semantic-goals';
@@ -351,8 +351,8 @@ export class ReceptionService implements OnModuleInit {
       if (!body.taskId) throw new BizError(ERR.PARAM, '任务训练必须带上任务编号');
       task = await this.db.one<any>(`SELECT * FROM tasks WHERE id = $1`, [body.taskId]);
       if (!task) throw new BizError(ERR.NOT_FOUND, '训练任务不存在');
-      const assigned = await this.db.one<{ id: number }>(
-        `SELECT id FROM task_assignees WHERE task_id = $1 AND account_id = $2`,
+      const assigned = await this.db.one<{ id: number; passed_levels: unknown }>(
+        `SELECT id, passed_levels FROM task_assignees WHERE task_id = $1 AND account_id = $2`,
         [task.id, accountId]
       );
       if (!assigned) throw new BizError(ERR.FORBIDDEN, '该任务没有下发给当前账号');
@@ -363,6 +363,12 @@ export class ReceptionService implements OnModuleInit {
       }
       if (!isLevelAllowedByTask(level.code, task.levels)) {
         throw new BizError(ERR.PARAM, `该任务只允许 ${(task.levels || []).join(' / ')} 难度`);
+      }
+      if (user.roleCode === 'agent') {
+        const taskLockReason = getTaskLevelLockReason(level.code, task.levels, assigned.passed_levels);
+        if (taskLockReason) {
+          throw new BizError(ERR.FORBIDDEN, taskLockReason);
+        }
       }
     }
 
@@ -1261,10 +1267,14 @@ export class ReceptionService implements OnModuleInit {
         `SELECT content, seq FROM messages WHERE session_id = $1 AND sender = 'buyer' ORDER BY id`,
         [sessionId],
       );
+      const scriptRow = session.script_id
+        ? await this.db.one<{ name: string }>(`SELECT name FROM scripts WHERE id = $1`, [session.script_id])
+        : null;
       const contextTexts = [
+        question.question,
         ...buyerMessages.map((m) => m.content),
-        ...(session.questions || []).map((q) => q.question),
-      ];
+        scriptRow?.name || '',
+      ].filter(Boolean);
       const measurementReply = buildBuyerMeasurementReply(sessionId, contextTexts, latestAgentReplyText);
       const alreadySentSame = buyerMessages.some(
         (m) => m.seq === session.current_seq && m.content === measurementReply,
@@ -1745,12 +1755,21 @@ export class ReceptionService implements OnModuleInit {
     const blockedAssessment = unsupportedFacts || (params.replyJudgmentVersion === 2 && (ruleAssessment.signal === 'perfunctory' || (ruleAssessment.intent === 'size-recommendation' && ruleAssessment.status === 'partial')));
     const useGuidance = ruleAssessment.acceptedGuidance === true;
     const strippedReplyLen = text.replace(/[\s~～!！?？。，,、.…—\-_=+*#@$%^&()（）\[\]【】"'’“”：:;；]/g, '').length;
+    const openerStage = !!session.opener_pending || session.current_seq === 0;
+    const tooShortPerfunctory =
+      params.replyJudgmentVersion === 2 &&
+      !openerStage &&
+      Boolean(currentQuestion) &&
+      !meta?.businessAction &&
+      isTooShortPerfunctoryReply(text);
     const obviousPerfunctoryOrWait =
+      tooShortPerfunctory ||
+      isDismissiveOrRudeReply(text) ||
       isGreetingOnlyReply(text) ||
       isOnlyPromiseOrWaitReply(text) ||
       isPendingVerification(text) ||
       isPerfunctory({ question: currentQuestion?.question || '', keyPoints: [], reply: text, buyerText: modelInput?.question || '' });
-    // 适度放宽口径：若本地明确规则未拒判，且客服给出了非敷衍/非纯等待/非违背商品事实的实质回应（含较委婉或略模棱两可的正常沟通），允许通过；仅严格拦截明显敷衍、纯等待与明确答非所问。
+    // 适度放宽口径：若本地明确规则未拒判，且客服给出了非敷衍/非纯等待/非违背商品事实的实质回应（含较委婉或略模棱两可的正常沟通），允许通过；仅严格拦截明显敷衍、字数过短、纯等待与明确答非所问。
     const softSubstantivePass =
       Boolean(modelResult) &&
       !modelResult!.resolved &&
@@ -1762,8 +1781,8 @@ export class ReceptionService implements OnModuleInit {
       modelResult!.decisionSource !== 'perfunctory-wait' &&
       modelResult!.decisionSource !== 'greeting-only' &&
       strippedReplyLen >= 10;
-    const modelResolved = !!modelResult && (modelResult.resolved || softSubstantivePass || (!semanticOnly && params.replyJudgmentVersion !== 2 && machineWashResolved)) && !pendingVerification && !blockedAssessment;
-    const hitPoints = semanticOnly || blockedAssessment
+    const modelResolved = !!modelResult && (modelResult.resolved || softSubstantivePass || (!semanticOnly && params.replyJudgmentVersion !== 2 && machineWashResolved)) && !pendingVerification && !blockedAssessment && !tooShortPerfunctory && !isDismissiveOrRudeReply(text);
+    const hitPoints = semanticOnly || blockedAssessment || tooShortPerfunctory
       ? []
       : modelResult && !useGuidance && currentQuestion && !(currentQuestion.semanticGoals || []).length
       ? (modelResolved ? [...currentQuestion.keyPoints] : [])
@@ -1778,13 +1797,12 @@ export class ReceptionService implements OnModuleInit {
       ...question, semanticGoals: question.semanticGoals?.map((goal) => ({ ...goal, requiredPoints: [] })),
     })) : session.questions, vectorCandidates);
     if (modelResult) semanticEvaluation.goalMatches = semanticOnly && !modelResolved ? [] : modelResult.matchedPoints;
-    if ((pendingVerification || blockedAssessment) && currentQuestion) {
+    if ((pendingVerification || blockedAssessment || tooShortPerfunctory) && currentQuestion) {
       const currentGoalIds = new Set((currentQuestion.semanticGoals || []).map((goal) => goal.id));
       semanticEvaluation.goalMatches = semanticEvaluation.goalMatches.filter((match) => !currentGoalIds.has(match.goalId));
     }
     const hitAny = hitPoints.length > 0 || semanticEvaluation.goalMatches.length > 0;
     // 开场白阶段（买家只发了问候/链接）：任何回应都算有效招呼，不参与要点/情绪扣分
-    const openerStage = !!session.opener_pending || session.current_seq === 0;
     // 开场回应归入 seq 1（与随后的题目同轮），避免产生 seq 0 的回复轮次干扰计分
     const insertSeq = openerStage ? 1 : session.current_seq;
 
@@ -1793,13 +1811,15 @@ export class ReceptionService implements OnModuleInit {
       ? { pass: false, signal: isPendingVerification(text) ? 'hedge' as const : 'closing' as const }
       : openerStage
         ? { pass: true, signal: 'opener' as const }
+        : tooShortPerfunctory
+          ? { pass: false, signal: 'perfunctory' as const, reason: '回复去除符号和亲昵词后字数不足（需高于5个字），判定为敷衍', decisionSource: 'perfunctory-wait' }
         : blockedAssessment || useGuidance ? ruleAssessment
         : modelResult
         ? {
             pass: modelResolved,
             signal: modelResolved
               ? 'key-point' as const
-              : (modelResult.decisionSource === 'perfunctory-wait' || modelResult.decisionSource === 'greeting-only')
+              : (modelResult.decisionSource === 'perfunctory-wait' || modelResult.decisionSource === 'greeting-only' || isDismissiveOrRudeReply(text))
                 ? 'perfunctory' as const
                 : 'hedge' as const,
             ...(softSubstantivePass
@@ -2309,7 +2329,11 @@ export class ReceptionService implements OnModuleInit {
         reply: text,
         buyerText: question,
       }, 2);
-      const perfunctoryHit = isPerfunctory({ question, keyPoints: [], reply: text, buyerText: question }) || isGreetingOnlyReply(text);
+      const perfunctoryHit =
+        isPerfunctory({ question, keyPoints: [], reply: text, buyerText: question }) ||
+        isDismissiveOrRudeReply(text) ||
+        isTooShortPerfunctoryReply(text) ||
+        isGreetingOnlyReply(text);
       const waitOrPromiseHit = isOnlyPromiseOrWaitReply(text) || isPendingVerification(text);
       const strippedLength = text.replace(/[\s~～!！?？。，,、.…—\-_=+*#@$%^&()（）\[\]【】"'’“”：:;；]/g, '').length;
       const rejected = perfunctoryHit
