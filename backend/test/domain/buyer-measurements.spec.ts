@@ -97,6 +97,24 @@ describe('模拟买家身材信息', () => {
     );
     expect(followUpShoulder).toMatch(/^我肩宽大概\d+厘米，麻烦帮我看看选什么码合适。$/u);
   });
+
+  it('L4 专项回归：剧本名含微胖与梨形身材时生成高体重+三围，且当前问句高个子不被其他文本覆盖', () => {
+    const s5074 = buildBuyerMeasurementReply(
+      5074,
+      ['发货时间大概多久？', '售前-微胖与梨形身材-咨询发货时间与当日截单'],
+      '亲亲您多高多重呀？',
+    );
+    const s5074Metrics = buyerMeasurements(5074, ['发货时间大概多久？', '售前-微胖与梨形身材-咨询发货时间与当日截单']);
+    expect(s5074Metrics.weightJin).toBeGreaterThanOrEqual(128);
+    expect(s5074Metrics.bodyType).toBe('pear');
+    expect(s5074).toMatch(/身高\d+厘米，体重1[2-4]\d斤，胸围\d+厘米，腰围\d+厘米，臀围\d+厘米/u);
+
+    const s5070Metrics = buyerMeasurements(5070, [
+      '你好呀，请问高个子穿袖长和下摆长度够不够，平时会不会显短？',
+      '小个子穿会不会压个子？',
+    ]);
+    expect(s5070Metrics.heightCm).toBeGreaterThanOrEqual(171);
+  });
 });
 
 
