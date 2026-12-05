@@ -1246,6 +1246,35 @@ export class ReceptionService implements OnModuleInit {
       await this.pushNextQuestion(sessionId);
       return;
     }
+
+    // 上下文智能联动：只要客服在当前轮主动向买家索要身材数据（身高/体重/三围/肩宽/平时穿什么码等），
+    // 无论后台判定是否仍在 pending 或属于哪种提问场景，模拟买家立刻基于当前会话人设生成真实的虚拟身材数据回复，
+    // 让客服可以接着给出精准尺码建议（同一轮不重复发送完全相同的身材回复）。
+    const latestAgentReplyText = replies[replies.length - 1]?.content || '';
+    const currentFollowUps = session.follow_ups || 0;
+    const configuredMaxFollowUps = question.conversationPlan?.maxFollowUps ?? 2;
+    const agentAskedMeasurements =
+      isAskingForBuyerMeasurements(latestAgentReplyText) ||
+      (latestRule?.judgmentVersion === 2 && latestAssessment?.intent === 'size-recommendation' && latestAssessment?.status === 'partial');
+    if (agentAskedMeasurements && currentFollowUps < configuredMaxFollowUps) {
+      const buyerMessages = await this.db.many<{ content: string; seq: number }>(
+        `SELECT content, seq FROM messages WHERE session_id = $1 AND sender = 'buyer' ORDER BY id`,
+        [sessionId],
+      );
+      const contextTexts = [
+        ...buyerMessages.map((m) => m.content),
+        ...(session.questions || []).map((q) => q.question),
+      ];
+      const measurementReply = buildBuyerMeasurementReply(sessionId, contextTexts, latestAgentReplyText);
+      const alreadySentSame = buyerMessages.some(
+        (m) => m.seq === session.current_seq && m.content === measurementReply,
+      );
+      if (!alreadySentSame) {
+        await this.pushMissingPointFollowUp(sessionId, session, question, [], currentFollowUps, measurementReply);
+        return;
+      }
+    }
+
     const modelReply = judgedReplies[judgedReplies.length - 1]?.rule_result?.modelEvaluation;
     if (modelReply && !(latestRule?.judgmentVersion === 2 && latestAssessment?.intent === 'size-recommendation' && latestAssessment?.status === 'partial')) {
       const configuredLimit = question.conversationPlan?.maxFollowUps ?? 2;
@@ -1729,6 +1758,7 @@ export class ReceptionService implements OnModuleInit {
       !pendingVerification &&
       !blockedAssessment &&
       !obviousPerfunctoryOrWait &&
+      !isAskingForBuyerMeasurements(text) &&
       modelResult!.decisionSource !== 'perfunctory-wait' &&
       modelResult!.decisionSource !== 'greeting-only' &&
       strippedReplyLen >= 10;
