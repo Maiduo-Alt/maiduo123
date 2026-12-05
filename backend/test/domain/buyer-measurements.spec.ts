@@ -54,6 +54,50 @@ describe('模拟买家身材信息', () => {
     const standardReply = buildBuyerMeasurementReply(201, ['平时穿M你们家偏大吗'], '您的身高体重辛苦给我发一下');
     expect(standardReply).toMatch(/^我身高\d+厘米，体重\d+斤，麻烦帮我参考一下尺码。$/u);
   });
+
+  it('支持口语化索要身材数据及肩宽/常穿尺码提问', () => {
+    expect(isAskingForBuyerMeasurements('亲亲您多高多重呀？')).toBe(true);
+    expect(isAskingForBuyerMeasurements('平时穿什么码，大概多少斤呢？')).toBe(true);
+    expect(isAskingForBuyerMeasurements('麻烦发下肩宽和三围，我帮您核对版型')).toBe(true);
+    expect(isAskingForBuyerMeasurements('方便透露下身高体重吗？')).toBe(true);
+    expect(isAskingForBuyerMeasurements('身高165建议拍M码哦')).toBe(false);
+  });
+
+  it('根据买家背景人设生成贴合特征的虚拟身材数据（小个子/高个子/微胖/宽肩）', () => {
+    const petite = buyerMeasurements(301, ['我小个子穿会不会压个子呀？']);
+    expect(petite.heightCm).toBeLessThanOrEqual(157);
+    expect(petite.weightJin).toBeLessThanOrEqual(96);
+    expect(petite.usualSize).toBe('S');
+
+    const tall = buyerMeasurements(302, ['高个子穿袖长够不够呀？']);
+    expect(tall.heightCm).toBeGreaterThanOrEqual(171);
+
+    const curvy = buyerMeasurements(303, ['微胖大码穿会紧绷吗？']);
+    expect(curvy.weightJin).toBeGreaterThanOrEqual(128);
+    expect(['XL', 'XXL']).toContain(curvy.usualSize);
+
+    const broad = buyerMeasurements(304, ['宽肩穿这款会显壮吗？']);
+    const plain = buyerMeasurements(304, ['这款版型怎么样？']);
+    expect(broad.bodyType).toBe('apple');
+    expect(broad.shoulderCm).toBeGreaterThan(plain.shoulderCm);
+  });
+
+  it('客服追问肩宽或平时穿什么码时精准补充对应维度', () => {
+    const firstAsk = buildBuyerMeasurementReply(
+      401,
+      ['这件版型偏大还是偏小？'],
+      '亲亲，您多高多重，平时穿什么码呀？',
+    );
+    expect(firstAsk).toMatch(/我身高\d+厘米，体重\d+斤，平时一般穿[SMLX]{1,3}码/u);
+
+    const followUpShoulder = buildBuyerMeasurementReply(
+      401,
+      ['我身高160厘米，体重104斤'],
+      '亲亲，方便说下肩宽吗？',
+    );
+    expect(followUpShoulder).toMatch(/^我肩宽大概\d+厘米，麻烦帮我看看选什么码合适。$/u);
+  });
 });
+
 
 
