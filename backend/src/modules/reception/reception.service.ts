@@ -576,7 +576,7 @@ export class ReceptionService implements OnModuleInit {
           joinAt.toISOString(),
           styleRow?.emotion_base ?? 20,
           initialState,
-          null,
+          initialState === 'wait' ? joinAt.toISOString() : null,
         ]
       );
       // 开局就按「第一个问题的订单状态」生成订单：售前=待支付/待发货，售后=已发货
@@ -808,7 +808,7 @@ export class ReceptionService implements OnModuleInit {
       const joinDelay = Math.round(minDelay + Math.random() * (maxDelay - minDelay)) * 1000;
       const joinAt = new Date(Date.now() + joinDelay);
       const claimed = await this.db.query<{ id: number }>(
-        `UPDATE sessions SET state = 'wait', join_at = $2, last_buyer_at = NULL WHERE id = $1 AND state = 'pending' RETURNING id`,
+        `UPDATE sessions SET state = 'wait', join_at = $2, last_buyer_at = now() WHERE id = $1 AND state = 'pending' RETURNING id`,
         [next.id, joinAt.toISOString()],
       );
       if (claimed && Array.isArray(claimed.rows) && claimed.rows.length === 0) continue;
@@ -1120,8 +1120,10 @@ export class ReceptionService implements OnModuleInit {
     );
     const order = this.buildOrder(sessionId, orderStage, Date.parse(String(session.join_at)), session.products?.[0] ?? null, inferQuantityFromTexts(buyerTexts.map((row) => row.content)));
     const expectedSeq = next.skippedSeqs.length !== (session.skipped_seqs || []).length ? nextSeq - 1 : session.current_seq;
-    // 首轮响应计时严格从买家首条消息实际落库/推送时刻开始，不再把进线延迟 joinDelay 算作客服首响耗时
-    const nextLastBuyerAt = new Date().toISOString();
+    // 客户进线即开始计算首响与平均响应时间：若客服在进线后尚未回复，弹首题时沿用进线时刻 last_buyer_at
+    const nextLastBuyerAt = session.current_seq === 0 && !session.first_reply_at && session.last_buyer_at
+      ? session.last_buyer_at
+      : new Date().toISOString();
     const pushedQuestion = await this.db.tx(async (client) => {
       const claimed = await client.query<{ id: number }>(
         `UPDATE sessions SET current_seq = $2, state = 'serving', last_buyer_at = $4, follow_ups = 0, opener_pending = false
@@ -1713,7 +1715,24 @@ export class ReceptionService implements OnModuleInit {
     const unsupportedFacts = 'status' in ruleAssessment && ruleAssessment.status === 'unsupported';
     const blockedAssessment = unsupportedFacts || (params.replyJudgmentVersion === 2 && (ruleAssessment.signal === 'perfunctory' || (ruleAssessment.intent === 'size-recommendation' && ruleAssessment.status === 'partial')));
     const useGuidance = ruleAssessment.acceptedGuidance === true;
-    const modelResolved = !!modelResult && (modelResult.resolved || (!semanticOnly && params.replyJudgmentVersion !== 2 && machineWashResolved)) && !pendingVerification && !blockedAssessment;
+    const strippedReplyLen = text.replace(/[\s~～!！?？。，,、.…—\-_=+*#@$%^&()（）\[\]【】"'’“”：:;；]/g, '').length;
+    const obviousPerfunctoryOrWait =
+      isGreetingOnlyReply(text) ||
+      isOnlyPromiseOrWaitReply(text) ||
+      isPendingVerification(text) ||
+      isPerfunctory({ question: currentQuestion?.question || '', keyPoints: [], reply: text, buyerText: modelInput?.question || '' });
+    // 适度放宽口径：若本地明确规则未拒判，且客服给出了非敷衍/非纯等待/非违背商品事实的实质回应（含较委婉或略模棱两可的正常沟通），允许通过；仅严格拦截明显敷衍、纯等待与明确答非所问。
+    const softSubstantivePass =
+      Boolean(modelResult) &&
+      !modelResult!.resolved &&
+      !ruleDecision &&
+      !pendingVerification &&
+      !blockedAssessment &&
+      !obviousPerfunctoryOrWait &&
+      modelResult!.decisionSource !== 'perfunctory-wait' &&
+      modelResult!.decisionSource !== 'greeting-only' &&
+      strippedReplyLen >= 10;
+    const modelResolved = !!modelResult && (modelResult.resolved || softSubstantivePass || (!semanticOnly && params.replyJudgmentVersion !== 2 && machineWashResolved)) && !pendingVerification && !blockedAssessment;
     const hitPoints = semanticOnly || blockedAssessment
       ? []
       : modelResult && !useGuidance && currentQuestion && !(currentQuestion.semanticGoals || []).length
@@ -1753,8 +1772,12 @@ export class ReceptionService implements OnModuleInit {
               : (modelResult.decisionSource === 'perfunctory-wait' || modelResult.decisionSource === 'greeting-only')
                 ? 'perfunctory' as const
                 : 'hedge' as const,
-            ...(modelResult.reason ? { reason: modelResult.reason } : {}),
-            ...(modelResult.decisionSource ? { decisionSource: modelResult.decisionSource } : {}),
+            ...(softSubstantivePass
+              ? { reason: '回复包含实质回应内容（宽容口径通过）', decisionSource: 'soft-substantive' }
+              : {
+                  ...(modelResult.reason ? { reason: modelResult.reason } : {}),
+                  ...(modelResult.decisionSource ? { decisionSource: modelResult.decisionSource } : {}),
+                }),
           }
         : ruleAssessment;
 
@@ -2102,7 +2125,7 @@ export class ReceptionService implements OnModuleInit {
         const rejected = perfunctoryHit
           || waitOrPromiseHit
           || fallbackAssessment.status === 'unsupported'
-          || (!fallbackAssessment.pass && (isHedge(text) || strippedLength < 6));
+          || (!fallbackAssessment.pass && strippedLength < 6);
         const passed = !rejected;
         const ruleResult = {
           questionSeq: session.current_seq,
@@ -2262,7 +2285,7 @@ export class ReceptionService implements OnModuleInit {
       const rejected = perfunctoryHit
         || waitOrPromiseHit
         || fallbackAssessment.status === 'unsupported'
-        || (!fallbackAssessment.pass && (isHedge(text) || strippedLength < 6));
+        || (!fallbackAssessment.pass && strippedLength < 6);
       const passed = !rejected;
       const ruleResult = {
         questionSeq: qSeq,

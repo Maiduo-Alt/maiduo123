@@ -149,18 +149,32 @@ describe('新版响应计时按买家问题和追问划分', () => {
   });
   const options = { responseTimingVersion: 2 };
 
-  it('开场只计首次响应，同一问题的追问分别计入平均值', () => {
+  it('进线开场与正式问题/追问均计入平均响应时间', () => {
     const result = computeResponseRounds([
-      start(1, 'opener'), buyer(1), { ...reply(1, 4), openerTiming: true },
+      start(1, 'opener'), buyer(1), { ...reply(1, 6), openerTiming: true },
       start(1), buyer(1), reply(1, 20), reply(1, null),
-      start(1), reply(1, 40),
+      start(1), reply(1, 34),
+    ], [questions[0]], params, [], options);
+    expect(result.firstResponseSec).toBe(6);
+    expect(result.rounds).toEqual([
+      { seq: 0, answered: true, countedSec: 6 },
+      { seq: 1, answered: true, countedSec: 20 },
+      { seq: 1, answered: true, countedSec: 34 },
+    ]);
+    expect(result.avgResponseSec).toBe(20);
+  });
+
+  it('客户进线后尚未弹问题时客服主动接待，立即计入平均响应时间', () => {
+    const result = computeResponseRounds([
+      { ...reply(1, 4), openerTiming: true },
+      start(1), reply(1, 16),
     ], [questions[0]], params, [], options);
     expect(result.firstResponseSec).toBe(4);
     expect(result.rounds).toEqual([
-      { seq: 1, answered: true, countedSec: 20 },
-      { seq: 1, answered: true, countedSec: 40 },
+      { seq: 0, answered: true, countedSec: 4 },
+      { seq: 1, answered: true, countedSec: 16 },
     ]);
-    expect(result.avgResponseSec).toBe(30);
+    expect(result.avgResponseSec).toBe(10);
   });
 
   it('未有效回复的追问记 600 秒，连续买家消息和结束语不额外计轮次', () => {
