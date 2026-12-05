@@ -70,14 +70,24 @@ export function computeResponseRounds(
     let currentRound: RoundTiming | null = null;
     for (const message of messages) {
       if (message.sender === 'buyer' && message.responseRoundStart) {
-        currentRound = message.responseRoundType === 'question'
-          ? { seq: message.questionSeq ?? 0, answered: false, countedSec: UNREPLIED_SECONDS }
-          : null;
-        if (currentRound) rounds.push(currentRound);
-      } else if (currentRound && !currentRound.answered && message.sender === 'agent' &&
-          typeof message.responseSec === 'number' && message.responseSec >= 0) {
-        currentRound.answered = true;
-        currentRound.countedSec = Math.round(message.responseSec);
+        if (message.responseRoundType === 'question' || message.responseRoundType === 'opener') {
+          currentRound = {
+            seq: message.responseRoundType === 'opener' ? 0 : (message.questionSeq ?? 0),
+            answered: false,
+            countedSec: UNREPLIED_SECONDS,
+          };
+          rounds.push(currentRound);
+        } else {
+          currentRound = null;
+        }
+      } else if (message.sender === 'agent' && typeof message.responseSec === 'number' && message.responseSec >= 0) {
+        if (currentRound && !currentRound.answered) {
+          currentRound.answered = true;
+          currentRound.countedSec = Math.round(message.responseSec);
+        } else if (!currentRound && rounds.length === 0) {
+          // 客户刚进线（尚未弹开场白或问题）客服就主动接待：直接计入进线首响与平均响应时间
+          rounds.push({ seq: 0, answered: true, countedSec: Math.round(message.responseSec) });
+        }
       }
     }
     if (options.buyerLeftAfterSingleQuestion && timed.length === 0) rounds = [];
