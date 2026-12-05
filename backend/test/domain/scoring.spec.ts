@@ -120,6 +120,21 @@ describe('评分引擎（方案 4.3）', () => {
     expect(pending.solvingScore).toBe(17.5);
     expect(pending.metrics.solvedCount).toBe(0);
     expect(score({ sender: 'agent', content: '支持退货', questionSeq: 1, judgeSignal: 'off-topic' }).solvingScore).toBe(0);
+    // 模棱两可（hedge）或部分回应（partial）且非敷衍/非违背事实 → 不扣解决分
+    const ambiguous = score({ sender: 'agent', content: '一般正常洗护不太容易出问题，建议轻柔手洗', questionSeq: 1, judgeSignal: 'hedge' });
+    expect(ambiguous.solvingScore).toBe(35);
+    expect(ambiguous.metrics.solvedCount).toBe(1);
+    expect(ambiguous.deductions.filter((d) => d.dimension === 'solving')).toHaveLength(0);
+    const partial = score({ sender: 'agent', content: '这款版型整体比较百搭不挑身材', questionSeq: 1, replyStatus: 'partial' });
+    expect(partial.solvingScore).toBe(35);
+    expect(partial.metrics.solvedCount).toBe(1);
+    // 明显敷衍 / 违背商品事实 → 仍严格扣分
+    const perfunctory = score({ sender: 'agent', content: '随便吧，你自己看详情页', questionSeq: 1, judgeSignal: 'perfunctory' });
+    expect(perfunctory.solvingScore).toBe(0);
+    expect(perfunctory.deductions.some((d) => d.reason.includes('回复敷衍'))).toBe(true);
+    const unsupported = score({ sender: 'agent', content: '这款是100%纯棉的', questionSeq: 1, replyStatus: 'unsupported', judgeSignal: 'hedge' });
+    expect(unsupported.solvingScore).toBe(0);
+    expect(unsupported.deductions.some((d) => d.reason.includes('答非所问或与商品信息不符'))).toBe(true);
   });
 
   it('主次目标标记只影响提问方式，不改变评分权重', () => {
