@@ -1819,7 +1819,11 @@ export class ReceptionService implements OnModuleInit {
             pass: modelResolved,
             signal: modelResolved
               ? 'key-point' as const
-              : (modelResult.decisionSource === 'perfunctory-wait' || modelResult.decisionSource === 'greeting-only' || isDismissiveOrRudeReply(text))
+              : (modelResult.decisionSource === 'perfunctory-wait' ||
+                 modelResult.decisionSource === 'greeting-only' ||
+                 isDismissiveOrRudeReply(text) ||
+                 isOnlyPromiseOrWaitReply(text) ||
+                 isGreetingOnlyReply(text))
                 ? 'perfunctory' as const
                 : 'hedge' as const,
             ...(softSubstantivePass

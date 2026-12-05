@@ -141,16 +141,38 @@ function scoreSolving(input: SessionScoreInput): { score: number; solvedCount: n
     }
     const semanticOnly = messages.some((message) => message.questionSeq === q.seq && message.semanticOnly);
     if (semanticOnly || q.automaticEvaluation) {
-      const partiallyAnswered = messages.some((message) => message.sender === 'agent' && message.questionSeq === q.seq && message.replyStatus === 'partial');
+      const roundReplies = messages.filter((message) =>
+        message.sender === 'agent' && message.questionSeq === q.seq && (!semanticOnly || message.semanticOnly));
       // 放宽口径（B-04）：signal='relaxed' 与 stance/key-point 一样代表本轮已解决，
       // 必须计入 solved，否则「判定通过」与「计分扣分」不一致（放宽链在计分端断裂）。
       const RESOLVED_SIGNALS: string[] = ['stance', 'key-point', 'relaxed'];
-      const resolved = messages.some((message) => message.sender === 'agent' && message.questionSeq === q.seq &&
-        (!semanticOnly || message.semanticOnly) && RESOLVED_SIGNALS.includes(message.judgeSignal ?? ''));
-      const factor = resolved ? 1 : pendingResponse || partiallyAnswered ? 0.5 : 0;
+      const explicitlyResolved = roundReplies.some((message) => RESOLVED_SIGNALS.includes(message.judgeSignal ?? ''));
+      // 合理计分优化：真实客服沟通中存在委婉或略模棱两可的正常回应（signal='hedge' 或 replyStatus='partial'）。
+      // 只要不是敷衍(perfunctory)、不是答非所问(off-topic)、不是违背商品事实(unsupported)、也不是待核实(pendingVerification)，
+      // 不再因为“模型未判定完全解决”而直接扣解决分。
+      const ambiguousOrPartialResolved = roundReplies.some((message) =>
+        !message.pendingVerification &&
+        message.replyStatus !== 'unsupported' &&
+        (message.judgeSignal === 'hedge' || message.replyStatus === 'partial'));
+      const resolved = explicitlyResolved || ambiguousOrPartialResolved;
+      const factor = resolved ? 1 : pendingResponse ? 0.5 : 0;
       score += perQuestion * factor;
       if (resolved) solvedCount += 1;
-      else deductions.push({ dimension: 'solving', reason: `第 ${q.seq} 轮${pendingResponse ? '已回应并待核实，给予部分分' : partiallyAnswered ? '已回答部分问题，给予部分分' : '尚未确认解决'}`, points: round1(perQuestion * (1 - factor)), questionSeq: q.seq });
+      else {
+        const hasPerfunctory = roundReplies.some((message) => message.judgeSignal === 'perfunctory');
+        const hasUnsupportedOrOffTopic = roundReplies.some((message) =>
+          message.replyStatus === 'unsupported' || message.judgeSignal === 'off-topic');
+        const reason = pendingResponse
+          ? `第 ${q.seq} 轮已回应并待核实，给予部分分`
+          : !roundReplies.length
+            ? `第 ${q.seq} 轮未回复`
+            : hasPerfunctory
+              ? `第 ${q.seq} 轮回复敷衍，未有效解决`
+              : hasUnsupportedOrOffTopic
+                ? `第 ${q.seq} 轮答非所问或与商品信息不符`
+                : `第 ${q.seq} 轮尚未确认解决`;
+        deductions.push({ dimension: 'solving', reason, points: round1(perQuestion * (1 - factor)), questionSeq: q.seq });
+      }
       continue;
     }
     if (q.semanticGoals?.length) {
