@@ -1,6 +1,6 @@
 import { buildBuyerMeasurementReply, isAskingForBuyerMeasurements } from '../../domain/buyer-measurements';
 import { shippingConditionsCompatible } from '../../domain/shipping-context';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { Inject } from '@nestjs/common';
 import { DbService } from '../../db/db.service';
 import { SettingsService } from '../settings/settings.service';
@@ -38,6 +38,7 @@ import {
   renderActionPhrase,
 } from '../../domain/business-actions';
 import { getTaskLevelLockReason, isLevelAllowedByTask, isScriptInTaskScope } from '../../domain/task-scope';
+import { RECORD_CLEANUP_BOOT_DELAY_MS, RECORD_CLEANUP_INTERVAL_MS } from '../../domain/record-retention';
 import { isProductCompatibleWithQuestions } from '../../domain/product-consistency';
 import { materializeQuestionsForSession, materializeQuestionWithProduct } from '../../domain/product-material';
 import { conversationTopic, evaluateSemanticReply, getGoalProgress, isNaturalClosingReply, selectNextQuestion } from '../../domain/semantic-goals';
@@ -59,6 +60,7 @@ import {
 import { ModelCredentialsService } from '../settings/model-credentials.service';
 import { decidePush, buildFollowUpText, buildMissingPointFollowUpText, buildTopicTransitionText, followUpEmotionDelta, selectWashFollowUp } from '../../domain/adaptive-push';
 import { TasksService } from '../tasks/tasks.service';
+import { RecordsService } from '../records/records.service';
 
 interface SessionRow {
   id: number;
@@ -201,7 +203,8 @@ export class ReceptionService implements OnModuleInit {
     private readonly gateway: ReceptionGateway,
     @Inject(SCHEDULER) private readonly scheduler: SchedulerLike,
     private readonly tasks: TasksService,
-    private readonly credentials: ModelCredentialsService
+    private readonly credentials: ModelCredentialsService,
+    @Optional() private readonly records?: RecordsService
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -214,6 +217,18 @@ export class ReceptionService implements OnModuleInit {
       const closed = await this.tasks.closeExpiredTasks();
       if (closed) this.logger.log(`已自动关闭 ${closed} 个到期任务`);
     });
+    if (this.records) {
+      const runExpiredRecordCleanup = async () => {
+        const res = await this.records!.purgeExpiredRecords();
+        if (res.deletedAttempts > 0) {
+          this.logger.log(
+            `已自动清理 ${res.deletedAttempts} 条超过 ${res.retentionDays} 天的模拟记录（含 ${res.deletedSessions} 个会话）`
+          );
+        }
+      };
+      this.scheduler.schedule('records:purge-expired-boot', RECORD_CLEANUP_BOOT_DELAY_MS, runExpiredRecordCleanup);
+      this.scheduler.every('records:purge-expired', RECORD_CLEANUP_INTERVAL_MS, runExpiredRecordCleanup);
+    }
   }
 
   /**

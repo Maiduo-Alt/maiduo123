@@ -8,9 +8,10 @@ import { RedisLike, RedisSchedulerService } from './redis-scheduler.service';
 import { SCHEDULER, SchedulerLike } from './scheduler.types';
 import { ScriptsModule } from '../scripts/scripts.module';
 import { TasksModule } from '../tasks/tasks.module';
+import { RecordsModule } from '../records/records.module';
 
 @Module({
-  imports: [ScriptsModule, TasksModule],
+  imports: [ScriptsModule, TasksModule, RecordsModule],
   controllers: [ReceptionController],
   providers: [
     ReceptionService,
