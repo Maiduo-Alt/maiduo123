@@ -4,6 +4,12 @@ import { BizError, ERR } from '../../common/errors';
 import { nextNo } from '../../common/ids';
 import { AuthUser } from '../../common/decorators';
 import { sortTaskLevels } from '../../domain/task-scope';
+import {
+  TaskCleanupMode,
+  chunkIds,
+  normalizeCleanupIds,
+  validateTaskCleanupRequest,
+} from '../../domain/record-retention';
 
 interface TargetInput {
   metric: 'total_score' | 'first_response' | 'timeout_count';
@@ -284,10 +290,66 @@ export class TasksService {
     };
   }
 
+  private async removeManyInTx(rawIds: number[]): Promise<{ deletedCount: number }> {
+    const ids = normalizeCleanupIds(rawIds);
+    if (!ids.length) return { deletedCount: 0 };
+
+    let deletedCount = 0;
+    await this.db.tx(async (client) => {
+      for (const batch of chunkIds(ids, 500)) {
+        const placeholders = batch.map((_, i) => `$${i + 1}`).join(',');
+        const existingRes = await client.query<{ id: number }>(
+          `SELECT id FROM tasks WHERE id IN (${placeholders})`,
+          batch
+        );
+        const existingIds = existingRes.rows.map((row) => Number(row.id));
+        if (!existingIds.length) continue;
+
+        const existingPlaceholders = existingIds.map((_, i) => `$${i + 1}`).join(',');
+        // 清理任务时同步解绑历史接待记录的任务外键引用，保留历史模拟记录本身。
+        await client.query(`UPDATE attempts SET task_id = NULL WHERE task_id IN (${existingPlaceholders})`, existingIds);
+        await client.query(`DELETE FROM task_targets WHERE task_id IN (${existingPlaceholders})`, existingIds);
+        await client.query(`DELETE FROM task_assignees WHERE task_id IN (${existingPlaceholders})`, existingIds);
+        await client.query(`DELETE FROM tasks WHERE id IN (${existingPlaceholders})`, existingIds);
+        deletedCount += existingIds.length;
+      }
+    });
+    return { deletedCount };
+  }
+
   async remove(id: number) {
-    await this.db.query(`DELETE FROM task_targets WHERE task_id = $1`, [id]);
-    await this.db.query(`DELETE FROM task_assignees WHERE task_id = $1`, [id]);
-    await this.db.query(`DELETE FROM tasks WHERE id = $1`, [id]);
-    return { success: true };
+    const { deletedCount } = await this.removeManyInTx([id]);
+    return { success: true, deletedCount };
+  }
+
+  /** 手动清理回复模拟任务（支持 ids / finished / all 三种模式）。 */
+  async cleanup(body: { mode?: string; ids?: number[] }): Promise<{
+    success: true;
+    mode: TaskCleanupMode;
+    deletedCount: number;
+  }> {
+    await this.closeExpiredTasks();
+    let validated: { mode: TaskCleanupMode; ids: number[] };
+    try {
+      validated = validateTaskCleanupRequest(body || {});
+    } catch (e) {
+      throw new BizError(ERR.PARAM, (e as Error).message);
+    }
+
+    let targetIds: number[] = [];
+    if (validated.mode === 'ids') {
+      targetIds = validated.ids;
+    } else if (validated.mode === 'finished') {
+      const rows = await this.db.many<{ id: number }>(
+        `SELECT id FROM tasks WHERE status <> 'running' OR deadline <= now()`
+      );
+      targetIds = rows.map((row) => Number(row.id));
+    } else {
+      const rows = await this.db.many<{ id: number }>(`SELECT id FROM tasks`);
+      targetIds = rows.map((row) => Number(row.id));
+    }
+
+    const { deletedCount } = await this.removeManyInTx(targetIds);
+    return { success: true, mode: validated.mode, deletedCount };
   }
 }

@@ -1,14 +1,24 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { DbService } from '../../db/db.service';
 import { BizError, ERR } from '../../common/errors';
 import { normalizePage, pageResult, PageQuery } from '../../common/pagination';
 import { AuthUser } from '../../common/decorators';
 import { buildXlsx } from '../../common/xlsx-writer';
 import { computeResponseRounds } from '../../domain/response-rounds';
+import {
+  DEFAULT_RECORD_RETENTION_DAYS,
+  RecordCleanupMode,
+  chunkIds,
+  computeRetentionCutoff,
+  normalizeCleanupIds,
+  validateRecordCleanupRequest,
+} from '../../domain/record-retention';
 import { DEFAULT_PARAMS } from '../../domain/types';
 
 @Injectable()
 export class RecordsService {
+  private readonly logger = new Logger(RecordsService.name);
+
   constructor(private readonly db: DbService) {}
 
   /**
@@ -540,5 +550,195 @@ export class RecordsService {
     };
     // 难度档位不在概览里重复返回：/api/receptions/levels 才是唯一口径（含名称与并发数）
     return { stats, recent: rows };
+  }
+
+  /**
+   * 事务安全删除指定模拟记录及其关联会话、消息、评分、批注、业务动作（自动跳过进行中的记录）。
+   * 不会影响已转入案例库（cases/case_messages）的典型案例与账号解锁进度（unlock_progress）。
+   */
+  private async deleteAttemptsInTx(
+    attemptIds: number[]
+  ): Promise<{ deletedAttempts: number; deletedSessions: number }> {
+    const uniqueIds = normalizeCleanupIds(attemptIds);
+    if (!uniqueIds.length) return { deletedAttempts: 0, deletedSessions: 0 };
+
+    let deletedAttempts = 0;
+    let deletedSessions = 0;
+
+    await this.db.tx(async (client) => {
+      for (const batch of chunkIds(uniqueIds, 500)) {
+        const placeholders = batch.map((_, i) => `$${i + 1}`).join(',');
+        const validRes = await client.query<{ id: number }>(
+          `SELECT id FROM attempts WHERE id IN (${placeholders}) AND status <> 'running'`,
+          batch
+        );
+        const validIds = validRes.rows.map((row) => Number(row.id));
+        if (!validIds.length) continue;
+
+        const validPlaceholders = validIds.map((_, i) => `$${i + 1}`).join(',');
+        const sessionRes = await client.query<{ id: number }>(
+          `SELECT id FROM sessions WHERE attempt_id IN (${validPlaceholders})`,
+          validIds
+        );
+        const sessionIds = sessionRes.rows.map((row) => Number(row.id));
+
+        for (const sessionBatch of chunkIds(sessionIds, 500)) {
+          const sessionPlaceholders = sessionBatch.map((_, i) => `$${i + 1}`).join(',');
+          await client.query(`DELETE FROM messages WHERE session_id IN (${sessionPlaceholders})`, sessionBatch);
+        }
+
+        await client.query(`DELETE FROM session_actions WHERE attempt_id IN (${validPlaceholders})`, validIds);
+        await client.query(`DELETE FROM scores WHERE attempt_id IN (${validPlaceholders})`, validIds);
+        await client.query(`DELETE FROM annotations WHERE attempt_id IN (${validPlaceholders})`, validIds);
+        await client.query(`DELETE FROM sessions WHERE attempt_id IN (${validPlaceholders})`, validIds);
+        await client.query(`DELETE FROM attempts WHERE id IN (${validPlaceholders})`, validIds);
+
+        deletedAttempts += validIds.length;
+        deletedSessions += sessionIds.length;
+      }
+    });
+
+    return { deletedAttempts, deletedSessions };
+  }
+
+  /** 自动清理超过保留期（默认 15 天 = 半个月）的非进行中模拟记录。 */
+  async purgeExpiredRecords(retentionDays = DEFAULT_RECORD_RETENTION_DAYS): Promise<{
+    deletedAttempts: number;
+    deletedSessions: number;
+    cutoff: string;
+    retentionDays: number;
+  }> {
+    const cutoffDate = computeRetentionCutoff(retentionDays);
+    const cutoff = cutoffDate.toISOString();
+    const rows = await this.db.many<{ id: number }>(
+      `SELECT id FROM attempts
+       WHERE status <> 'running' AND COALESCE(finished_at, started_at) < $1
+       ORDER BY id`,
+      [cutoff]
+    );
+    const result = await this.deleteAttemptsInTx(rows.map((row) => Number(row.id)));
+    if (result.deletedAttempts > 0) {
+      this.logger.log(
+        `已清理 ${result.deletedAttempts} 条超过 ${retentionDays} 天的模拟记录（含 ${result.deletedSessions} 个会话）`
+      );
+    }
+    return { ...result, cutoff, retentionDays };
+  }
+
+  /** 查询当前账号可见范围内的模拟记录保留策略及已超期可清理数量。 */
+  async retentionInfo(user: AuthUser): Promise<{
+    retentionDays: number;
+    cutoff: string;
+    totalCount: number;
+    expiredCount: number;
+  }> {
+    const cutoff = computeRetentionCutoff(DEFAULT_RECORD_RETENTION_DAYS).toISOString();
+    const scopeArgs: unknown[] = [];
+    let totalScopeSql = '';
+    let expiredScopeSql = '';
+    if (user.roleCode === 'agent') {
+      scopeArgs.push(user.id);
+      totalScopeSql = ' AND a.account_id = $1';
+      expiredScopeSql = ' AND a.account_id = $2';
+    } else if (user.roleCode === 'leader') {
+      if (!user.groupId) throw new BizError(ERR.FORBIDDEN, '主管未分配小组');
+      scopeArgs.push(user.groupId);
+      totalScopeSql = ' AND ac.group_id = $1';
+      expiredScopeSql = ' AND ac.group_id = $2';
+    }
+
+    const totalRow = await this.db.one<{ count: number | string }>(
+      `SELECT count(*)::int AS count FROM attempts a LEFT JOIN accounts ac ON ac.id = a.account_id
+       WHERE a.status <> 'running'${totalScopeSql}`,
+      scopeArgs
+    );
+    const expiredRow = await this.db.one<{ count: number | string }>(
+      `SELECT count(*)::int AS count FROM attempts a LEFT JOIN accounts ac ON ac.id = a.account_id
+       WHERE a.status <> 'running' AND COALESCE(a.finished_at, a.started_at) < $1${expiredScopeSql}`,
+      [cutoff, ...scopeArgs]
+    );
+
+    return {
+      retentionDays: DEFAULT_RECORD_RETENTION_DAYS,
+      cutoff,
+      totalCount: Number(totalRow?.count || 0),
+      expiredCount: Number(expiredRow?.count || 0),
+    };
+  }
+
+  /** 手动删除单条模拟记录（管理员可删全部，主管仅限本小组）。 */
+  async remove(user: AuthUser, attemptId: number): Promise<{ success: true; deletedAttempts: number; deletedSessions: number }> {
+    if (user.roleCode === 'agent') throw new BizError(ERR.FORBIDDEN, '无权清理接待记录');
+    const attempt = await this.db.one<{ id: number; account_id: number; status: string }>(
+      `SELECT id, account_id, status FROM attempts WHERE id = $1`,
+      [attemptId]
+    );
+    if (!attempt) throw new BizError(ERR.NOT_FOUND, '接待记录不存在');
+    if (user.roleCode === 'leader') await this.assertGroupScope(user, attempt.account_id);
+    if (attempt.status === 'running') throw new BizError(ERR.PARAM, '进行中的接待记录不能清理，请先结束接待');
+
+    const result = await this.deleteAttemptsInTx([Number(attempt.id)]);
+    return { success: true, ...result };
+  }
+
+  /** 手动批量或按条件清理模拟记录（expired / before_days / all / ids）。 */
+  async cleanup(
+    user: AuthUser,
+    body: { mode?: string; days?: number; ids?: number[] }
+  ): Promise<{
+    success: true;
+    mode: RecordCleanupMode;
+    retentionDays: number;
+    cutoff?: string;
+    deletedAttempts: number;
+    deletedSessions: number;
+  }> {
+    if (user.roleCode === 'agent') throw new BizError(ERR.FORBIDDEN, '无权清理接待记录');
+    let validated: { mode: RecordCleanupMode; days: number; ids: number[] };
+    try {
+      validated = validateRecordCleanupRequest(body || {});
+    } catch (e) {
+      throw new BizError(ERR.PARAM, (e as Error).message);
+    }
+
+    if (user.roleCode === 'leader' && !user.groupId) {
+      throw new BizError(ERR.FORBIDDEN, '主管未分配小组');
+    }
+
+    const where: string[] = ["a.status <> 'running'"];
+    const args: unknown[] = [];
+    if (user.roleCode === 'leader') {
+      args.push(user.groupId);
+      where.push(`ac.group_id = $${args.length}`);
+    }
+
+    let cutoff: string | undefined;
+    if (validated.mode === 'ids') {
+      const placeholders = validated.ids
+        .map((id) => {
+          args.push(id);
+          return `$${args.length}`;
+        })
+        .join(',');
+      where.push(`a.id IN (${placeholders})`);
+    } else if (validated.mode === 'expired' || validated.mode === 'before_days') {
+      cutoff = computeRetentionCutoff(validated.days).toISOString();
+      args.push(cutoff);
+      where.push(`COALESCE(a.finished_at, a.started_at) < $${args.length}`);
+    }
+
+    const rows = await this.db.many<{ id: number }>(
+      `SELECT a.id FROM attempts a LEFT JOIN accounts ac ON ac.id = a.account_id
+       WHERE ${where.join(' AND ')} ORDER BY a.id`,
+      args
+    );
+    const result = await this.deleteAttemptsInTx(rows.map((row) => Number(row.id)));
+    return {
+      success: true,
+      mode: validated.mode,
+      retentionDays: DEFAULT_RECORD_RETENTION_DAYS,
+      ...(cutoff ? { cutoff } : {}),
+      ...result,
+    };
   }
 }

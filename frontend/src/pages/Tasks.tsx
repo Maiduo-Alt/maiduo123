@@ -1,7 +1,26 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Button, Card, DatePicker, Drawer, Form, Input, InputNumber, Modal, Select, Space, Statistic, Table, Tag, Tooltip, message } from 'antd';
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import {
+  Alert,
+  Button,
+  Card,
+  DatePicker,
+  Drawer,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Popconfirm,
+  Radio,
+  Select,
+  Space,
+  Statistic,
+  Table,
+  Tag,
+  Tooltip,
+  message,
+} from 'antd';
+import { ClearOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api/client';
 import { useAuth } from '../store/auth';
@@ -25,8 +44,13 @@ export default function Tasks() {
   const canManage = profile?.roleCode === 'admin' || profile?.roleCode === 'leader';
   const [createOpen, setCreateOpen] = useState(false);
   const [report, setReport] = useState<any>(null);
+  const [selectedTaskIds, setSelectedTaskIds] = useState<number[]>([]);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupMode, setCleanupMode] = useState<'finished' | 'all'>('finished');
+  const [cleanupLoading, setCleanupLoading] = useState(false);
   const [form] = Form.useForm();
   const scopeType = Form.useWatch('scopeType', form);
+  const finishedTaskCount = list.filter((row) => row.status !== 'running' || Date.parse(row.deadline) <= Date.now()).length;
 
   const load = async () => {
     setLoading(true);
@@ -73,6 +97,7 @@ export default function Tasks() {
 
   useEffect(() => {
     load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /**
@@ -166,18 +191,50 @@ export default function Tasks() {
       bordered={false}
       title="回复模拟任务"
       extra={
-        <Space>
+        <Space wrap>
           {canManage && (
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => {
-                setCreateOpen(true);
-                form.resetFields();
-              }}
-            >
-              新建任务
-            </Button>
+            <>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => {
+                  setCreateOpen(true);
+                  form.resetFields();
+                }}
+              >
+                新建任务
+              </Button>
+              <Popconfirm
+                title={`确认清理选中的 ${selectedTaskIds.length} 个回复任务？`}
+                description="将删除任务配置、目标与学员进度，历史模拟接待记录仍保留在《模拟接待明细》中。"
+                okText="确认清理"
+                okButtonProps={{ danger: true }}
+                disabled={!selectedTaskIds.length}
+                onConfirm={async () => {
+                  try {
+                    const res = await api<any>('/tasks/cleanup', {
+                      method: 'POST',
+                      body: { mode: 'ids', ids: selectedTaskIds },
+                    });
+                    message.success(`已清理 ${res.deletedCount ?? selectedTaskIds.length} 个回复任务`);
+                    if (report?.task?.id && selectedTaskIds.includes(Number(report.task.id))) {
+                      setReport(null);
+                    }
+                    setSelectedTaskIds([]);
+                    load();
+                  } catch (e) {
+                    message.error((e as Error).message);
+                  }
+                }}
+              >
+                <Button danger icon={<DeleteOutlined />} disabled={!selectedTaskIds.length}>
+                  批量清理{selectedTaskIds.length ? `（${selectedTaskIds.length}）` : ''}
+                </Button>
+              </Popconfirm>
+              <Button icon={<ClearOutlined />} onClick={() => setCleanupOpen(true)}>
+                清理任务
+              </Button>
+            </>
           )}
           <Button icon={<ReloadOutlined />} onClick={load}>
             刷新
@@ -190,6 +247,14 @@ export default function Tasks() {
         loading={loading}
         dataSource={list}
         pagination={false}
+        rowSelection={
+          canManage
+            ? {
+                selectedRowKeys: selectedTaskIds,
+                onChange: (keys) => setSelectedTaskIds(keys as number[]),
+              }
+            : undefined
+        }
         locale={{
           emptyText: canManage
             ? '还没有任务，点右上角「新建任务」下发一个'
@@ -199,7 +264,7 @@ export default function Tasks() {
          * 列宽都给足并让表格自己横向滚动：否则窄屏下没设宽度的列（任务名称 / 目标）
          * 会被固定宽度的列挤成 0 宽——2026-10-03 加「范围」列时就是这么被截图抓到的。
          */
-        scroll={{ x: 1260 }}
+        scroll={{ x: 1380 }}
         columns={[
           { title: '任务编号', dataIndex: 'taskNo', width: 160 },
           { title: '任务名称', dataIndex: 'name', width: 180, ellipsis: true },
@@ -236,10 +301,23 @@ export default function Tasks() {
             render: (_, row: any) =>
               canManage ? `${row.doneCount}/${row.assigneeCount} 人` : `${(row.myPassedLevels || []).length}/${(row.levels || []).length} 档`,
           },
+          {
+            title: '状态',
+            dataIndex: 'status',
+            width: 90,
+            render: (v: string, row: any) =>
+              v !== 'running' ? (
+                <Tag>已结束</Tag>
+              ) : Date.parse(row.deadline) <= Date.now() ? (
+                <Tag color="orange">已过期</Tag>
+              ) : (
+                <Tag color="green">进行中</Tag>
+              ),
+          },
           { title: '截止时间', dataIndex: 'deadline', width: 180, render: (v) => new Date(v).toLocaleString('zh-CN') },
           {
             title: '操作',
-            width: 170,
+            width: 220,
             render: (_, row: any) => (
               <Space size={4}>
                 {/* 只有被下发的账号才能开这一局（后端也会校验），带教看别人的任务时不给入口 */}
@@ -256,9 +334,34 @@ export default function Tasks() {
                   </Button>
                 ) : null}
                 {canManage && (
-                  <Button type="link" size="small" onClick={async () => setReport(await api(`/tasks/${row.id}/report`))}>
-                    查看报表
-                  </Button>
+                  <>
+                    <Button type="link" size="small" onClick={async () => setReport(await api(`/tasks/${row.id}/report`))}>
+                      查看报表
+                    </Button>
+                    <Popconfirm
+                      title={`确认删除任务「${row.name}」？`}
+                      description="删除后不可恢复，关联的模拟接待记录仍保留在《模拟接待明细》中。"
+                      okText="确认删除"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={async () => {
+                        try {
+                          await api(`/tasks/${row.id}`, { method: 'DELETE' });
+                          message.success('已删除该回复任务');
+                          if (Number(report?.task?.id) === Number(row.id)) {
+                            setReport(null);
+                          }
+                          setSelectedTaskIds((prev) => prev.filter((id) => id !== row.id));
+                          load();
+                        } catch (e) {
+                          message.error((e as Error).message);
+                        }
+                      }}
+                    >
+                      <Button type="link" size="small" danger>
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  </>
                 )}
               </Space>
             ),
@@ -436,6 +539,54 @@ export default function Tasks() {
           </>
         )}
       </Drawer>
+
+      <Modal
+        open={cleanupOpen}
+        title="手动清理回复任务"
+        okText="确认清理"
+        okButtonProps={{ danger: true, loading: cleanupLoading }}
+        onCancel={() => !cleanupLoading && setCleanupOpen(false)}
+        onOk={async () => {
+          setCleanupLoading(true);
+          try {
+            const res = await api<any>('/tasks/cleanup', {
+              method: 'POST',
+              body: { mode: cleanupMode },
+            });
+            message.success(`已清理 ${res.deletedCount ?? 0} 个回复任务`);
+            setCleanupOpen(false);
+            setSelectedTaskIds([]);
+            setReport(null);
+            load();
+          } catch (e) {
+            message.error((e as Error).message);
+          } finally {
+            setCleanupLoading(false);
+          }
+        }}
+      >
+        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <Radio.Group
+            value={cleanupMode}
+            onChange={(e) => setCleanupMode(e.target.value)}
+            style={{ width: '100%' }}
+          >
+            <Space direction="vertical" size={12}>
+              <Radio value="finished">
+                仅清理已结束 / 已过期的任务（当前 <b>{finishedTaskCount}</b> 个）
+              </Radio>
+              <Radio value="all">
+                清空全部已创建的回复任务（当前共 <b>{list.length}</b> 个）
+              </Radio>
+            </Space>
+          </Radio.Group>
+          <Alert
+            type="warning"
+            showIcon
+            message="清理任务将删除任务配置、达标目标与学员进度且不可恢复；历史模拟接待记录仍保留在《模拟接待明细》中。"
+          />
+        </Space>
+      </Modal>
     </Card>
   );
 }

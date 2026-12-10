@@ -1,7 +1,25 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Card, DatePicker, Drawer, Form, Input, Select, Space, Table, Tag, Typography, message } from 'antd';
-import { DownloadOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons';
+import {
+  Alert,
+  Button,
+  Card,
+  DatePicker,
+  Drawer,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Popconfirm,
+  Radio,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
+import { ClearOutlined, DeleteOutlined, DownloadOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons';
 import { api, download } from '../api/client';
 import { useAuth } from '../store/auth';
 
@@ -34,17 +52,36 @@ function durationText(attempt: any): string {
 export default function Records() {
   const navigate = useNavigate();
   const { profile } = useAuth();
-  /** 方案 2.2：客服只能看本人明细，客服筛选只对带教/管理员有意义 */
+  /** 方案 2.2：客服只能看本人明细，客服筛选及记录清理只对带教/管理员有意义 */
   const canFilterByAccount = profile?.roleCode === 'admin' || profile?.roleCode === 'leader';
   const [data, setData] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState<any>({ page: 1, pageSize: 20 });
   const [accounts, setAccounts] = useState<any[]>([]);
-  /** 对比视图（方案 F2-07）：最多选两次接待并排比指标 */
+  /** 对比视图（方案 F2-07）：最多选两次接待并排比指标；管理员/主管还可多选用于批量清理 */
   const [selectedKeys, setSelectedKeys] = useState<number[]>([]);
   const [compare, setCompare] = useState<any[] | null>(null);
+  const [retention, setRetention] = useState<{
+    retentionDays: number;
+    expiredCount: number;
+    totalCount: number;
+    cutoff: string;
+  } | null>(null);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupMode, setCleanupMode] = useState<'expired' | 'before_days' | 'all'>('expired');
+  const [cleanupDays, setCleanupDays] = useState<number>(15);
+  const [cleanupLoading, setCleanupLoading] = useState(false);
   const [form] = Form.useForm();
+
+  const loadRetention = async () => {
+    try {
+      const info = await api<any>('/records/retention');
+      setRetention(info);
+    } catch {
+      // 保留期统计加载失败不影响明细主列表展示
+    }
+  };
 
   const load = async (patch: any = {}) => {
     const next = { ...query, ...patch };
@@ -64,6 +101,7 @@ export default function Records() {
       api<any>('/accounts').then((res) => setAccounts(res.list || [])).catch(() => setAccounts([]));
     }
     load({ page: 1 });
+    loadRetention();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -89,7 +127,7 @@ export default function Records() {
       bordered={false}
       title="模拟接待明细"
       extra={
-        <Space>
+        <Space wrap>
           <Button
             icon={<DownloadOutlined />}
             onClick={async () => {
@@ -112,7 +150,13 @@ export default function Records() {
           >
             导出 Excel
           </Button>
-          <Button icon={<ReloadOutlined />} onClick={() => load()}>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => {
+              load();
+              loadRetention();
+            }}
+          >
             刷新
           </Button>
           <Button
@@ -130,9 +174,63 @@ export default function Records() {
           >
             对比所选（{selectedKeys.length}/2）
           </Button>
+          {canFilterByAccount && (
+            <>
+              <Popconfirm
+                title={`确认清理已选中的 ${selectedKeys.length} 条模拟记录？`}
+                description="清理后将删除对应会话、对话消息、评分与批注，且不可恢复（进行中的接待不受影响）。"
+                okText="确认清理"
+                okButtonProps={{ danger: true }}
+                disabled={!selectedKeys.length}
+                onConfirm={async () => {
+                  try {
+                    const res = await api<any>('/records/cleanup', {
+                      method: 'POST',
+                      body: { mode: 'ids', ids: selectedKeys },
+                    });
+                    message.success(`已清理 ${res.deletedAttempts ?? selectedKeys.length} 条模拟记录`);
+                    setSelectedKeys([]);
+                    load({ page: 1 });
+                    loadRetention();
+                  } catch (e) {
+                    message.error((e as Error).message);
+                  }
+                }}
+              >
+                <Button danger icon={<DeleteOutlined />} disabled={!selectedKeys.length}>
+                  批量清理{selectedKeys.length ? `（${selectedKeys.length}）` : ''}
+                </Button>
+              </Popconfirm>
+              <Button
+                icon={<ClearOutlined />}
+                onClick={() => {
+                  loadRetention();
+                  setCleanupOpen(true);
+                }}
+              >
+                手动清理
+              </Button>
+            </>
+          )}
         </Space>
       }
     >
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 16 }}
+        message={
+          <span>
+            模拟记录默认保留 <b>{retention?.retentionDays ?? 15} 天（半个月）</b>，超过 15 天的记录系统将自动清理；如需长期留存，请先导出 Excel 或转为案例。
+            {retention && retention.expiredCount > 0 ? (
+              <span style={{ marginLeft: 8 }}>
+                当前有 <b>{retention.expiredCount}</b> 条记录已超过 {retention.retentionDays} 天。
+              </span>
+            ) : null}
+          </span>
+        }
+      />
+
       <Form
         form={form}
         layout="inline"
@@ -231,9 +329,11 @@ export default function Records() {
         dataSource={data}
         rowSelection={{
           selectedRowKeys: selectedKeys,
-          // 对比最多选两条，选满后其余行禁用勾选
+          // 管理员/主管放开多选以便批量清理；普通客服对比最多选两条，选满后其余行禁用勾选
           onChange: (keys) => setSelectedKeys(keys as number[]),
-          getCheckboxProps: (record: any) => ({ disabled: selectedKeys.length >= 2 && !selectedKeys.includes(record.id) }),
+          getCheckboxProps: (record: any) => ({
+            disabled: !canFilterByAccount && selectedKeys.length >= 2 && !selectedKeys.includes(record.id),
+          }),
         }}
         pagination={{
           total,
@@ -282,11 +382,36 @@ export default function Records() {
           },
           {
             title: '操作',
-            width: 100,
+            width: canFilterByAccount ? 150 : 100,
             render: (_, row: any) => (
-              <Button type="link" onClick={() => navigate(`/records/${row.id}`)}>
-                查看详情
-              </Button>
+              <Space size={4}>
+                <Button type="link" size="small" onClick={() => navigate(`/records/${row.id}`)}>
+                  查看详情
+                </Button>
+                {canFilterByAccount && (
+                  <Popconfirm
+                    title={`确认删除 ${row.attemptNo}？`}
+                    description="删除后将清理该次接待的会话、对话消息、评分与批注，且不可恢复。"
+                    okText="确认删除"
+                    okButtonProps={{ danger: true }}
+                    onConfirm={async () => {
+                      try {
+                        await api(`/records/${row.id}`, { method: 'DELETE' });
+                        message.success('已删除该模拟记录');
+                        setSelectedKeys((prev) => prev.filter((key) => key !== row.id));
+                        load(data.length === 1 && query.page > 1 ? { page: query.page - 1 } : {});
+                        loadRetention();
+                      } catch (e) {
+                        message.error((e as Error).message);
+                      }
+                    }}
+                  >
+                    <Button type="link" size="small" danger>
+                      删除
+                    </Button>
+                  </Popconfirm>
+                )}
+              </Space>
             ),
           },
         ]}
@@ -375,6 +500,75 @@ export default function Records() {
           />
         ) : null}
       </Drawer>
+
+      <Modal
+        open={cleanupOpen}
+        title="手动清理模拟记录"
+        okText="确认清理"
+        okButtonProps={{ danger: true, loading: cleanupLoading }}
+        onCancel={() => !cleanupLoading && setCleanupOpen(false)}
+        onOk={async () => {
+          if (cleanupMode === 'before_days' && (!Number.isInteger(cleanupDays) || cleanupDays < 1 || cleanupDays > 365)) {
+            message.error('清理天数须为 1～365 的整数');
+            return;
+          }
+          setCleanupLoading(true);
+          try {
+            const res = await api<any>('/records/cleanup', {
+              method: 'POST',
+              body: cleanupMode === 'before_days' ? { mode: cleanupMode, days: cleanupDays } : { mode: cleanupMode },
+            });
+            message.success(`已清理 ${res.deletedAttempts ?? 0} 条模拟记录（含 ${res.deletedSessions ?? 0} 个会话）`);
+            setCleanupOpen(false);
+            setSelectedKeys([]);
+            load({ page: 1 });
+            loadRetention();
+          } catch (e) {
+            message.error((e as Error).message);
+          } finally {
+            setCleanupLoading(false);
+          }
+        }}
+      >
+        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <Radio.Group
+            value={cleanupMode}
+            onChange={(e) => setCleanupMode(e.target.value)}
+            style={{ width: '100%' }}
+          >
+            <Space direction="vertical" size={12}>
+              <Radio value="expired">
+                清理超过 15 天（半个月）的记录（当前可清理 <b>{retention?.expiredCount ?? 0}</b> 条）
+              </Radio>
+              <Radio value="before_days">
+                <span>
+                  清理{' '}
+                  <InputNumber
+                    size="small"
+                    min={1}
+                    max={365}
+                    precision={0}
+                    value={cleanupDays}
+                    disabled={cleanupMode !== 'before_days'}
+                    style={{ width: 76, marginInline: 4 }}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(v) => setCleanupDays(Number(v || 15))}
+                  />{' '}
+                  天前的历史记录
+                </span>
+              </Radio>
+              <Radio value="all">
+                清空全部历史模拟记录（当前共 <b>{retention?.totalCount ?? 0}</b> 条，进行中的接待不受影响）
+              </Radio>
+            </Space>
+          </Radio.Group>
+          <Alert
+            type="warning"
+            showIcon
+            message="清理后将永久删除对应会话、对话消息、评分与批注；已转入《案例库》的案例与账号解锁进度不受影响。"
+          />
+        </Space>
+      </Modal>
     </Card>
   );
 }

@@ -364,6 +364,7 @@ CREATE TABLE IF NOT EXISTS script_gen_tasks (
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_sessions_attempt ON sessions(attempt_id);
 CREATE INDEX IF NOT EXISTS idx_attempts_account ON attempts(account_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attempts_started_at ON attempts(started_at);
 CREATE INDEX IF NOT EXISTS idx_scripts_qa ON scripts(qa_id);
 CREATE INDEX IF NOT EXISTS idx_scripts_status ON scripts(status);
 

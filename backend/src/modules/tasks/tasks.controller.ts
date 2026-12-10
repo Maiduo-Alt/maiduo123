@@ -23,6 +23,13 @@ export class TasksController {
     return this.tasks.create(user, body);
   }
 
+  /** 手动/批量清理回复模拟任务（支持按 ID、已结束/已过期、全部清理）。 */
+  @Roles('admin', 'leader')
+  @Post('cleanup')
+  cleanup(@Body() body: { mode?: string; ids?: number[] }) {
+    return this.tasks.cleanup(body || {});
+  }
+
   @Get(':id/report')
   report(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.tasks.report(Number(id), user);

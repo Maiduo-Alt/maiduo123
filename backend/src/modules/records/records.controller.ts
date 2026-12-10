@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Param, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Query, Res } from '@nestjs/common';
 import { RecordsService } from './records.service';
-import { AuthUser, CurrentUser } from '../../common/decorators';
+import { AuthUser, CurrentUser, Roles } from '../../common/decorators';
 
 @Controller('api/records')
 export class RecordsController {
@@ -14,6 +14,19 @@ export class RecordsController {
   @Get('overview')
   overview(@CurrentUser() user: AuthUser) {
     return this.records.overview(user);
+  }
+
+  /** 模拟记录保留策略概况（15 天保留期及当前已超期可清理条数）。 */
+  @Get('retention')
+  retention(@CurrentUser() user: AuthUser) {
+    return this.records.retentionInfo(user);
+  }
+
+  /** 手动清理模拟记录：支持按勾选 ID、超期 15 天、自定义天数或清空全部历史。 */
+  @Roles('admin', 'leader')
+  @Post('cleanup')
+  cleanup(@CurrentUser() user: AuthUser, @Body() body: { mode?: string; days?: number; ids?: number[] }) {
+    return this.records.cleanup(user, body || {});
   }
 
   /** 个人成长曲线（方案 F2-09）：最近 N 天的总分、首响与超时趋势。 */
@@ -38,6 +51,12 @@ export class RecordsController {
   @Get(':id')
   detail(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     return this.records.detail(user, Number(id));
+  }
+
+  @Roles('admin', 'leader')
+  @Delete(':id')
+  remove(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.records.remove(user, Number(id));
   }
 
   @Post(':id/annotations')
