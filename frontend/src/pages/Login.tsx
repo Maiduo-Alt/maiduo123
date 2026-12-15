@@ -1,13 +1,40 @@
-import { useState } from 'react';
+import { type MouseEvent, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Card, Form, Input, Typography, message } from 'antd';
-import { LockOutlined, UserOutlined } from '@ant-design/icons';
+import { CustomerServiceOutlined, LockOutlined, UserOutlined } from '@ant-design/icons';
+import dayjs from 'dayjs';
+import { GlassWallpaperPreset, normalizeWallpaperPreset } from '../layouts/navConfig';
 import { useAuth } from '../store/auth';
+
+const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+function readWallpaperPreset(): GlassWallpaperPreset {
+  try {
+    return normalizeWallpaperPreset(window.localStorage.getItem('lg_wallpaper'));
+  } catch {
+    return 'sky';
+  }
+}
 
 export default function Login() {
   const { login, loading } = useAuth();
   const [error, setError] = useState<string | null>(null);
+  const [clockTick, setClockTick] = useState(() => Date.now());
+  const [wallpaper] = useState<GlassWallpaperPreset>(() => readWallpaperPreset());
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockTick(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleCardMove = (event: MouseEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = ((event.clientX - rect.left) / rect.width) * 100;
+    const y = ((event.clientY - rect.top) / rect.height) * 100;
+    event.currentTarget.style.setProperty('--mx', `${x.toFixed(1)}%`);
+    event.currentTarget.style.setProperty('--my', `${y.toFixed(1)}%`);
+  };
 
   const onFinish = async (values: { username: string; password: string }) => {
     setError(null);
@@ -22,34 +49,25 @@ export default function Login() {
     }
   };
 
+  const now = dayjs(clockTick);
+
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'linear-gradient(135deg, #eef4ff 0%, #f7f9fc 60%, #eaf0fb 100%)',
-      }}
-      className="login-page"
-    >
-      <Card className="login-card" style={{ width: 400, boxShadow: '0 8px 32px rgba(31,56,100,0.12)' }} bordered={false}>
+    <div className="login-page">
+      <div className={`mac-ambient-bg theme-${wallpaper}`} aria-hidden="true">
+        <span className="mac-orb orb-1" />
+        <span className="mac-orb orb-2" />
+        <span className="mac-orb orb-3" />
+      </div>
+      <div className="login-lock-clock">
+        <div className="login-lock-time">{now.format('HH:mm')}</div>
+        <div className="login-lock-date">
+          {now.month() + 1}月{now.date()}日 {WEEKDAYS[now.day()]}
+        </div>
+      </div>
+      <Card className="login-card lg-interactive-glass" bordered={false} onMouseMove={handleCardMove}>
         <div style={{ textAlign: 'center', marginBottom: 24 }}>
-          <div
-            style={{
-              width: 56,
-              height: 56,
-              margin: '0 auto 12px',
-              borderRadius: 14,
-              background: '#1e6fff',
-              color: '#fff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 18,
-            }}
-          >
-            接待
+          <div className="login-emblem">
+            <CustomerServiceOutlined />
           </div>
           <Typography.Title level={4} style={{ marginBottom: 4 }}>
             在线模拟接待训练系统
@@ -68,7 +86,7 @@ export default function Login() {
             登录
           </Button>
         </Form>
-        <Typography.Paragraph type="secondary" style={{ marginTop: 16, marginBottom: 0, fontSize: 12 }}>
+        <Typography.Paragraph type="secondary" style={{ marginTop: 16, marginBottom: 0, fontSize: 12, textAlign: 'center' }}>
           演示账号：管理员 admin / Admin@123；带教 leader / Leader@123；客服 agent / Agent@123
         </Typography.Paragraph>
       </Card>

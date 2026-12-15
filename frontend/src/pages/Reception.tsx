@@ -242,6 +242,8 @@ export default function Reception() {
   const [sending, setSending] = useState(false);
   const [finishingSession, setFinishingSession] = useState(false);
   const [finishingAll, setFinishingAll] = useState(false);
+  const [compactStats, setCompactStats] = useState(false);
+  const [macFullscreen, setMacFullscreen] = useState(false);
   /** 业务动作请求进行中（订单卡片上的催付/改价等，避免连点重复记录） */
   const [actionPending, setActionPending] = useState(false);
   /**
@@ -1273,10 +1275,42 @@ export default function Reception() {
   };
 
   return (
-    <div className="reception-page">
+    <div
+      className={`reception-page${compactStats ? ' compact-stats' : ''}${macFullscreen ? ' mac-fullscreen' : ''}`}
+    >
       {/* 顶部模拟客户端标题栏（严格参考图 1：抖店客服工作台标题栏） */}
       <div className="reception-titlebar">
         <div className="titlebar-tabs">
+          <div className="mac-traffic-lights" role="group" aria-label="窗口控制">
+            <button
+              type="button"
+              className="mac-traffic-btn close"
+              disabled={!running || finishingAll}
+              onClick={finishAll}
+              title="结束本次接待"
+              aria-label="结束本次接待"
+            >
+              ×
+            </button>
+            <button
+              type="button"
+              className="mac-traffic-btn min"
+              onClick={() => setCompactStats((v) => !v)}
+              title={compactStats ? '展开接待统计' : '收起接待统计'}
+              aria-label="切换紧凑统计"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="mac-traffic-btn full"
+              onClick={() => setMacFullscreen((v) => !v)}
+              title={macFullscreen ? '退出专注全屏' : '专注全屏模式'}
+              aria-label="切换专注全屏"
+            >
+              +
+            </button>
+          </div>
           <span className="titlebar-tab">
             <span className="titlebar-tab-dot" />
             在线模拟接待

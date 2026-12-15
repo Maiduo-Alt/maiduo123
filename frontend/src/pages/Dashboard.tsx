@@ -1,10 +1,24 @@
-import { useEffect, useState } from 'react';
+import { type MouseEvent, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Card, Col, Empty, Row, Segmented, Space, Statistic, Table, Tag, Typography, message } from 'antd';
+import {
+  BarChartOutlined,
+  CheckCircleOutlined,
+  CustomerServiceOutlined,
+  SearchOutlined,
+  StarOutlined,
+  SwapOutlined,
+} from '@ant-design/icons';
 import { api } from '../api/client';
 import { useAuth } from '../store/auth';
 import dayjs from 'dayjs';
 import TrendChart from '../components/TrendChart';
+
+function getGreetingByHour(hour: number): string {
+  if (hour < 12) return '上午好';
+  if (hour < 18) return '下午好';
+  return '晚上好';
+}
 
 export default function Dashboard() {
   const { profile } = useAuth();
@@ -43,39 +57,92 @@ export default function Dashboard() {
   }, [trendScope]);
 
   const stats = overview?.stats || { totalCount: 0, avgScore: 0, bestScore: 0, passCount: 0 };
+  const greeting = getGreetingByHour(new Date().getHours());
+  const roleBadgeText =
+    profile?.roleCode === 'admin' ? '管理员视图' : profile?.roleCode === 'leader' ? '带教视图' : '客服工作区';
+
+  const handleHeroMove = (event: MouseEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = ((event.clientX - rect.left) / rect.width) * 100;
+    const y = ((event.clientY - rect.top) / rect.height) * 100;
+    event.currentTarget.style.setProperty('--mx', `${x.toFixed(1)}%`);
+    event.currentTarget.style.setProperty('--my', `${y.toFixed(1)}%`);
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <Card className="page-card" bordered={false}>
-        <Typography.Title level={4} style={{ marginTop: 0 }}>
-          你好，{profile?.displayName}
-        </Typography.Title>
-        <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-          {canFreePractice
-            ? '从这里查看你的训练任务与最近接待；要练手请到《在线模拟接待》。'
-            : '从这里查看你的训练任务与最近接待。'}
-        </Typography.Paragraph>
+      <Card className="page-card lg-hero-banner lg-interactive-glass" bordered={false} onMouseMove={handleHeroMove}>
+        <div className="lg-hero-row">
+          <div>
+            <Typography.Title level={4} style={{ marginTop: 0, marginBottom: 4 }}>
+              {greeting}，{profile?.displayName}
+            </Typography.Title>
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              {canFreePractice
+                ? '从这里查看你的训练任务与最近接待；要练手请到《在线模拟接待》。'
+                : '从这里查看你的训练任务与最近接待。'}
+            </Typography.Paragraph>
+          </div>
+          <div className="lg-hero-actions">
+            <Tag className="app-role-tag">{roleBadgeText}</Tag>
+            <Button
+              size="small"
+              icon={<SwapOutlined />}
+              onClick={() => window.dispatchEvent(new CustomEvent('mac-toggle-layout'))}
+            >
+              切换导航布局
+            </Button>
+            <Button
+              type="primary"
+              size="small"
+              icon={<SearchOutlined />}
+              onClick={() => window.dispatchEvent(new CustomEvent('mac-open-spotlight'))}
+            >
+              ⌘K 快速导航
+            </Button>
+          </div>
+        </div>
       </Card>
 
       <Row gutter={16}>
         <Col span={6}>
-          <Card bordered={false}>
-            <Statistic title="累计接待次数" value={stats.totalCount} />
+          <Card className="lg-kpi-card" bordered={false}>
+            <div className="lg-kpi-body">
+              <Statistic title="累计接待次数" value={stats.totalCount} />
+              <span className="lg-kpi-icon-badge accent-blue">
+                <CustomerServiceOutlined />
+              </span>
+            </div>
           </Card>
         </Col>
         <Col span={6}>
-          <Card bordered={false}>
-            <Statistic title="平均得分" value={stats.avgScore} precision={1} suffix="分" />
+          <Card className="lg-kpi-card" bordered={false}>
+            <div className="lg-kpi-body">
+              <Statistic title="平均得分" value={stats.avgScore} precision={1} suffix="分" />
+              <span className="lg-kpi-icon-badge accent-indigo">
+                <BarChartOutlined />
+              </span>
+            </div>
           </Card>
         </Col>
         <Col span={6}>
-          <Card bordered={false}>
-            <Statistic title="最高得分" value={stats.bestScore} precision={1} suffix="分" />
+          <Card className="lg-kpi-card" bordered={false}>
+            <div className="lg-kpi-body">
+              <Statistic title="最高得分" value={stats.bestScore} precision={1} suffix="分" />
+              <span className="lg-kpi-icon-badge accent-orange">
+                <StarOutlined />
+              </span>
+            </div>
           </Card>
         </Col>
         <Col span={6}>
-          <Card bordered={false}>
-            <Statistic title="达标次数" value={stats.passCount} suffix={`/ ${stats.totalCount}`} />
+          <Card className="lg-kpi-card" bordered={false}>
+            <div className="lg-kpi-body">
+              <Statistic title="达标次数" value={stats.passCount} suffix={`/ ${stats.totalCount}`} />
+              <span className="lg-kpi-icon-badge accent-green">
+                <CheckCircleOutlined />
+              </span>
+            </div>
           </Card>
         </Col>
       </Row>
